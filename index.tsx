@@ -43,6 +43,15 @@ interface TimelineTrack {
     clips: ClipState[];
 }
 
+interface WorkspaceSettings {
+    resolution: string;
+    fps: number;
+    duration: string; // e.g., "00:00:10"
+    aspect: string;
+    bgColor: string;
+    showGrid: boolean;
+}
+
 interface UIState {
     selectedNodeIds: string[];
     selectedClipId: string | null;
@@ -70,6 +79,7 @@ interface ProjectState {
         tracks: TimelineTrack[];
     };
     ui: UIState;
+    workspaceSettings: WorkspaceSettings; // NEW: Workspace settings
 }
 
 interface AllProjects {
@@ -622,6 +632,14 @@ const getDefaultProjectState = (): ProjectState => ({
             speedDropdownOpen: false,
             zoomLevel: 1 // Default zoom
         }
+    },
+    workspaceSettings: { // NEW: Default workspace settings
+        resolution: "1920x1080",
+        fps: 24,
+        duration: "00:00:10",
+        aspect: "16:9",
+        bgColor: "#000000",
+        showGrid: true
     }
 });
 
@@ -656,7 +674,9 @@ const loadInitialState = () => {
             propertiesSidebarOpen: !isPropertiesSidebarCollapsed,
             // Ensure editbar state is present if not loaded from old project save
             editbar: activeProject.ui.editbar || getDefaultProjectState().ui.editbar
-        }
+        },
+        // Ensure workspace settings are present if not loaded from old project save
+        workspaceSettings: activeProject.workspaceSettings || getDefaultProjectState().workspaceSettings
     };
 };
 
@@ -982,6 +1002,15 @@ const stateManager = {
         applyCrossfade: (clipId: string) => {
             UI.Feedback.showToast(`Applied crossfade to clip ${clipId} (simulated)`, 'success');
         },
+        // NEW: Workspace settings actions
+        updateWorkspaceSettings: (updates: Partial<WorkspaceSettings>) => {
+            stateManager.setState(prevState => ({
+                workspaceSettings: {
+                    ...prevState.workspaceSettings,
+                    ...updates
+                }
+            }));
+        }
     }
 };
 
@@ -1302,6 +1331,7 @@ const renderAppFromState = (state: ProjectState) => {
     const propertiesSidebar = document.getElementById('properties-sidebar');
     const timelinePanel = document.getElementById('timeline-panel');
     const timelineResizer = document.getElementById('timeline-resizer');
+    const headerWorkspaceInfo = document.getElementById('header-workspace-info'); // NEW
 
     if (generativeSpaceContainer) {
         generativeSpaceContainer.classList.toggle('timeline-active', state.ui.isTimelineActive);
@@ -1315,9 +1345,21 @@ const renderAppFromState = (state: ProjectState) => {
     // Timeline panel height fixed in Phase 10
     if (timelinePanel) {
         timelinePanel.style.height = '250px'; // Fixed height
-        if (timelineResizer) timelineResizer.style.bottom = '250px';
+        // Recalculate node-canvas height based on new timeline panel content
+        // 50px (storyboard) + 40px (workspace settings) + 40px (editbar) + ~120px (timeline content scrollable) = ~250px total
+        // Original: 250px (timeline) + 40px (editbar) + 25px (padding) = 315px from bottom
+        // New: 250px (timeline panel) + 25px (padding above panel) = 275px from bottom.
+        // Node canvas height = 100% - (header height + canvas-header height + prompt-console height + 25px timeline top padding + timeline panel height)
+        // With current layout, timeline-panel is absolute, so its height needs to be factored into node-canvas height calculation for its 'bottom' offset.
     }
+    if (timelineResizer) timelineResizer.style.bottom = '250px';
 
+
+    // NEW: Sync header workspace info
+    if (headerWorkspaceInfo) {
+        const { resolution, fps, aspect } = state.workspaceSettings;
+        headerWorkspaceInfo.textContent = `${resolution} @ ${fps}fps | ${aspect}`;
+    }
 
     // Re-render Generative Space specific elements if it's the active view
     const mainLayout = document.querySelector<HTMLElement>('.main-layout');
@@ -1325,6 +1367,21 @@ const renderAppFromState = (state: ProjectState) => {
         const viewport = document.getElementById('canvas-viewport');
         const currentScale = parseFloat(viewport?.style.transform.match(/scale\(([^)]+)\)/)?.[1] || '1');
         renderGenerativeSpaceElements(state, currentScale);
+
+        // NEW: Update workspace settings UI elements
+        const resolutionSelect = document.getElementById('resolution') as HTMLSelectElement;
+        const fpsSelect = document.getElementById('fps') as HTMLSelectElement;
+        const durationInput = document.getElementById('duration') as HTMLInputElement;
+        const aspectSelect = document.getElementById('aspect') as HTMLSelectElement;
+        const bgColorInput = document.getElementById('bgColor') as HTMLInputElement;
+        const toggleGridBtn = document.getElementById('toggleGrid') as HTMLButtonElement;
+
+        if (resolutionSelect) resolutionSelect.value = state.workspaceSettings.resolution;
+        if (fpsSelect) fpsSelect.value = String(state.workspaceSettings.fps);
+        if (durationInput) durationInput.value = state.workspaceSettings.duration;
+        if (aspectSelect) aspectSelect.value = state.workspaceSettings.aspect;
+        if (bgColorInput) bgColorInput.value = state.workspaceSettings.bgColor;
+        if (toggleGridBtn) toggleGridBtn.classList.toggle('active', state.workspaceSettings.showGrid);
     }
 };
 
@@ -1442,6 +1499,46 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
                 </div>
                 <div id="timeline-resizer"></div>
                 <div id="timeline-panel">
+                    <div id="storyboard-strip"></div> <!-- Moved here -->
+                    <div id="workspace-settings"> <!-- NEW Workspace Settings Bar -->
+                        <div class="setting-group">
+                            <label for="resolution">Resolution</label>
+                            <select id="resolution" aria-label="Select Resolution">
+                                <option value="1920x1080">1920x1080</option>
+                                <option value="2560x1440">2560x1440</option>
+                                <option value="3840x2160">3840x2160</option>
+                            </select>
+                        </div>
+                        <div class="setting-group">
+                            <label for="fps">FPS</label>
+                            <select id="fps" aria-label="Select Frames Per Second">
+                                <option value="24">24</option>
+                                <option value="30">30</option>
+                                <option value="60">60</option>
+                            </select>
+                        </div>
+                        <div class="setting-group">
+                            <label for="duration">Duration</label>
+                            <input type="text" id="duration" placeholder="00:00:10" aria-label="Timeline Duration" />
+                        </div>
+                        <div class="setting-group">
+                            <label for="aspect">Aspect</label>
+                            <select id="aspect" aria-label="Select Aspect Ratio">
+                                <option value="16:9">16:9</option>
+                                <option value="9:16">9:16</option>
+                                <option value="1:1">1:1</option>
+                                <option value="21:9">21:9</option>
+                            </select>
+                        </div>
+                        <div class="setting-group">
+                            <label for="bgColor">BG</label>
+                            <input type="color" id="bgColor" aria-label="Background Color" />
+                        </div>
+                        <div class="setting-group">
+                            <label for="toggleGrid">Grid</label>
+                            <button id="toggleGrid" aria-label="Toggle Grid Visibility">Toggle</button>
+                        </div>
+                    </div> <!-- End #workspace-settings -->
                     <div class="timeline-editbar" id="timeline-editbar">
                       <div class="tool-group playback-controls">
                         <button class="editbar-btn" id="editbar-play-pause" data-tool="playPause" aria-label="Play / Pause" title="Play / Pause (Space)">▶</button>
@@ -1470,7 +1567,6 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
                     <div class="timeline-content">
                         <div class="timeline-preview"><div class="preview-placeholder">Preview</div></div>
                         <div class="timeline-tracks-container">
-                             <div id="storyboard-strip"></div>
                              <div class="timeline-ruler"></div>
                              <div class="timeline-tracks">
                                  <div id="timeline-track-V1" class="timeline-track video-track" data-track-id="V1" aria-label="Video Track"></div>
@@ -1944,6 +2040,14 @@ const setupGenerativeSpaceEventHandlers = () => {
     const projectTitleEl = document.getElementById('project-title');
     const timelineEditbar = document.getElementById('timeline-editbar');
     const storyboardStrip = document.getElementById('storyboard-strip');
+
+    // NEW: Workspace Settings elements
+    const resolutionSelect = document.getElementById('resolution') as HTMLSelectElement;
+    const fpsSelect = document.getElementById('fps') as HTMLSelectElement;
+    const durationInput = document.getElementById('duration') as HTMLInputElement;
+    const aspectSelect = document.getElementById('aspect') as HTMLSelectElement;
+    const bgColorInput = document.getElementById('bgColor') as HTMLInputElement;
+    const toggleGridBtn = document.getElementById('toggleGrid') as HTMLButtonElement;
 
 
     if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn || !projectTitleEl || !promptInput || !timelineEditbar || !storyboardStrip) return;
@@ -2487,6 +2591,27 @@ const setupGenerativeSpaceEventHandlers = () => {
             e.preventDefault();
             stateManager.actions.deleteSelectedNodes();
         }
+    });
+
+    // NEW: Workspace Settings Event Listeners
+    resolutionSelect?.addEventListener('change', (e) => {
+        stateManager.actions.updateWorkspaceSettings({ resolution: (e.target as HTMLSelectElement).value });
+    });
+    fpsSelect?.addEventListener('change', (e) => {
+        stateManager.actions.updateWorkspaceSettings({ fps: Number((e.target as HTMLSelectElement).value) });
+    });
+    durationInput?.addEventListener('change', (e) => { // Using change for now, input for real-time
+        stateManager.actions.updateWorkspaceSettings({ duration: (e.target as HTMLInputElement).value });
+    });
+    aspectSelect?.addEventListener('change', (e) => {
+        stateManager.actions.updateWorkspaceSettings({ aspect: (e.target as HTMLSelectElement).value });
+    });
+    bgColorInput?.addEventListener('change', (e) => {
+        stateManager.actions.updateWorkspaceSettings({ bgColor: (e.target as HTMLInputElement).value });
+    });
+    toggleGridBtn?.addEventListener('click', () => {
+        const currentState = stateManager.getState().workspaceSettings.showGrid;
+        stateManager.actions.updateWorkspaceSettings({ showGrid: !currentState });
     });
 };
 

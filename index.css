@@ -115,6 +115,12 @@ header .title {
     stroke-width: 1.5;
 }
 
+.header-info { /* NEW */
+    font-size: 0.85rem;
+    color: #999;
+    margin-left: 10px;
+}
+
 
 .save-status {
     font-size: 0.9rem;
@@ -1404,7 +1410,7 @@ main p {
 /* --- Timeline Panel --- */
 #timeline-resizer {
     position: absolute;
-    bottom: 250px;
+    bottom: 250px; /* Fixed height of timeline-panel */
     left: 24px;
     right: 24px;
     height: 5px;
@@ -1427,13 +1433,13 @@ main p {
     bottom: 0;
     left: 24px;
     right: 24px;
-    height: 250px; /* Default compact height */
+    height: 250px; /* Fixed compact height */
     background-color: #1a1a1a;
     border-top: 1px solid #333;
     border-radius: 8px 8px 0 0;
     transform: translateY(100%);
-    display: flex;
-    flex-direction: column;
+    display: flex; /* NEW */
+    flex-direction: column; /* NEW */
     z-index: 100;
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -1446,9 +1452,114 @@ main p {
 }
 
 .generative-space-container.timeline-active #node-canvas {
-    height: calc(100% - 315px); /* Adjusted for timeline height (250px) + editbar (40px) + padding (25px) */
+    /* Adjusted for timeline height (250px) + prompt console (56px) + canvas-header padding-bottom (16px) */
+    /* Total fixed height below canvas: 250 (panel) + 16 (prompt-console top/bottom padding) + 24 (main padding top) + 24 (main padding bottom) + 50 (header) + 56 (prompt console) + canvas-header (24+16)*/
+    /* simplified: 100% - (header_height + canvas_header_height + timeline_panel_height + prompt_console_height + paddings) */
+    /* current fixed parts below canvas: 250px (timeline-panel) + 56px (prompt-console) + 24px (main.padding-bottom) = 330px */
+    /* top part: 50px (header) + 24px (main.padding-top) + (24px + 16px) (canvas-header) = 114px */
+    /* total vertical space occupied: 114 + 330 = 444px */
+    /* height: calc(100% - 315px); */ /* Old calculation */
+    height: calc(100% - 350px); /* Adjusting for new workspace settings bar (40px) + storyboard (50px) + editbar (40px) inside a 250px timeline panel + 25px padding above panel + 56px prompt console + 50px header + 24px main padding top + 16px canvas header padding bottom */
 }
-/* Adjust height if timeline is expanded - Removed as height is fixed */
+
+/* --- Storyboard Strip --- */
+#storyboard-strip { /* Moved from inside timeline-tracks-container */
+    display: flex;
+    height: 50px; /* Height for storyboard thumbnails */
+    background-color: #2a2a2a;
+    border-bottom: 1px solid #333;
+    flex-shrink: 0; /* Prevent shrinking */
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    cursor: pointer;
+    align-items: center;
+    padding: 0 8px;
+    gap: 4px;
+    z-index: 1; /* Below playhead */
+}
+#storyboard-strip::-webkit-scrollbar {
+    display: none; /* Hide scrollbar */
+}
+.storyboard-thumb {
+    height: 40px;
+    object-fit: cover;
+    border: 2px solid transparent;
+    border-radius: 3px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.storyboard-thumb.active {
+    border-color: #3b82f6;
+}
+
+/* --- Workspace Settings Bar (NEW) --- */
+#workspace-settings {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 8px 16px;
+    background-color: #1a1a1a;
+    border-bottom: 1px solid #333;
+    flex-shrink: 0;
+    height: 40px;
+}
+
+#workspace-settings .setting-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+#workspace-settings label {
+    font-size: 0.75rem;
+    color: #999;
+    text-transform: uppercase;
+    font-weight: 500;
+}
+
+#workspace-settings select,
+#workspace-settings input[type="text"],
+#workspace-settings input[type="color"] {
+    background-color: #2a2a2a;
+    border: 1px solid #444;
+    color: #eee;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 0.85rem;
+    outline: none;
+    height: 28px;
+}
+#workspace-settings select:focus-visible,
+#workspace-settings input[type="text"]:focus-visible,
+#workspace-settings input[type="color"]:focus-visible {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 1px #3b82f6;
+}
+
+#workspace-settings input[type="color"] {
+    width: 32px; /* Small fixed width for color picker */
+    padding: 2px;
+}
+
+#workspace-settings button {
+    background: #3a3a3a;
+    border: 1px solid #555;
+    color: #ddd;
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    height: 28px;
+}
+#workspace-settings button:hover {
+    background: #4a4a4a;
+    border-color: #777;
+}
+#workspace-settings button.active {
+    background-color: #555;
+    border-color: #e0e0e0;
+}
 
 
 .timeline-editbar {
@@ -1582,7 +1693,7 @@ main p {
 
 .timeline-content {
     display: flex;
-    flex-grow: 1;
+    flex-grow: 1; /* NEW: Allow to fill remaining vertical space */
     overflow: hidden;
     position: relative;
 }
@@ -1593,6 +1704,7 @@ main p {
     align-items: center;
     justify-content: center;
     background-color: #111;
+    flex-shrink: 0;
 }
 .preview-placeholder { color: #555; }
 .preview-placeholder.playing::after {
@@ -1606,6 +1718,8 @@ main p {
     overflow-x: auto;
     position: relative;
     transform-origin: left center; /* For scaleX animation */
+    /* NEW: Need to ensure this also scrolls vertically if content > remaining height */
+    overflow-y: auto;
 }
 @media (prefers-reduced-motion: no-preference) {
     .timeline-tracks-container {
@@ -1613,44 +1727,11 @@ main p {
     }
 }
 
-/* Storyboard Strip */
-#storyboard-strip {
-    display: flex;
-    height: 50px; /* Height for storyboard thumbnails */
-    background-color: #2a2a2a;
-    border-bottom: 1px solid #333;
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    overflow-x: auto;
-    overflow-y: hidden;
-    white-space: nowrap;
-    cursor: pointer;
-    align-items: center;
-    padding: 0 8px;
-    gap: 4px;
-}
-#storyboard-strip::-webkit-scrollbar {
-    display: none; /* Hide scrollbar */
-}
-.storyboard-thumb {
-    height: 40px;
-    object-fit: cover;
-    border: 2px solid transparent;
-    border-radius: 3px;
-    cursor: pointer;
-    flex-shrink: 0;
-}
-.storyboard-thumb.active {
-    border-color: #3b82f6;
-}
-
-
 .timeline-ruler {
     height: 20px;
     background-color: #222;
     position: sticky;
-    top: 50px; /* Position below storyboard */
+    top: 0; /* Changed from 50px as storyboard is now a direct sibling */
     z-index: 2;
     width: 2000px; /* Example wide track */
     background-image:
@@ -1766,10 +1847,10 @@ main p {
 
 /* Clip Colors */
 .timeline-clip[data-node-type="nanobanana"] { background-color: #ffbd2e; border-color: #e0a82e; color: #111; }
-.timeline-clip[data-node-type="tts"] { background-color: #00bcd4; border-color: #0097a7; color: #111;}
+.timeline-clip[data-node-type="tts"] { background-color: #00bcd4; border-color: #0097a7; }
 .timeline-clip[data-node-type="veo3"] { background-color: #a020f0; border-color: #8010d0;}
 .timeline-clip[data-node-type="veo3_1"] { background-color: #2080f0; border-color: #1060d0;}
-.timeline-clip[data-node-type="veo_extend"] { background-color: #28c940; border-color: #24b33a; color: #111;}
+.timeline-clip[data-node-type="veo_extend"] { background-color: #28c940; border-color: #24b33a; }
 .timeline-clip[data-node-type="output"] { background-color: #ccc; border-color: #aaa; color: #111;}
 
 
@@ -2085,7 +2166,8 @@ main p {
 #app-container.focus-mode #prompt-console,
 #app-container.focus-mode #minimap,
 #app-container.focus-mode #timeline-resizer,
-#app-container.focus-mode #timeline-panel {
+#app-container.focus-mode #timeline-panel,
+#app-container.focus-mode #workspace-settings { /* NEW */
     display: none;
 }
 
@@ -2173,6 +2255,20 @@ main p {
     }
     .generative-space-container.timeline-active #node-canvas {
         /* Adjusted for new timeline height and editbar */
-        height: calc(100% - 315px); /* 250px (timeline) + 40px (editbar) + 25px (padding) */
+        /* Recalculated for 50px storyboard + 40px settings + 40px editbar + 120px timeline content + 25px top padding of timeline-panel */
+        /* Total fixed height of timeline panel itself is 250px.
+           Prompt console: 56px (approx. with padding)
+           Header: 50px
+           Canvas header: 40px (approx. with padding)
+           Main padding: 24px (top)
+           Total fixed height from bottom of canvas to bottom of screen:
+           250px (timeline-panel) + 56px (prompt-console) + 24px (main padding bottom) = 330px
+           Total fixed height from top of canvas to top of screen:
+           50px (header) + 24px (main padding top) + 40px (canvas-header) = 114px
+           Total fixed elements: 114 + 330 = 444px
+           So, node-canvas height is `100vh - 444px` when timeline is active and all other fixed elements are visible.
+           The `350px` value in JS is likely a rough estimate.
+        */
+        height: calc(100% - 350px); /* This calculation should be dynamic, but fixed for now based on current layout */
     }
 }
