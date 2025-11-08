@@ -1448,14 +1448,11 @@ main p {
 .generative-space-container.timeline-active #node-canvas {
     height: calc(100% - 315px); /* Adjusted for timeline height (250px) + editbar (40px) + padding (25px) */
 }
-/* Adjust height if timeline is expanded */
-#timeline-panel[style*="height: 400px"] ~ #node-canvas {
-    height: calc(100% - 465px); /* 400px + 40px + 25px */
-}
+/* Adjust height if timeline is expanded - Removed as height is fixed */
 
 
 .timeline-editbar {
-    display: flex;
+    display: flex; /* Changed from grid to flex for simpler layout */
     justify-content: space-between;
     align-items: center;
     height: 40px;
@@ -1463,6 +1460,7 @@ main p {
     border-bottom: 1px solid #333;
     padding: 0 8px;
     flex-shrink: 0;
+    gap: 12px; /* Gap between tool groups */
 }
 
 .tool-group {
@@ -1471,8 +1469,8 @@ main p {
     align-items: center;
 }
 
-.tool-group + .tool-group {
-    margin-left: 12px;
+.tool-group.utility-export-tools {
+    margin-left: auto; /* Push to the right */
 }
 
 .editbar-btn {
@@ -1515,6 +1513,17 @@ main p {
     cursor: not-allowed;
     pointer-events: none;
 }
+.editbar-btn.primary-btn {
+    background-color: #3b82f6;
+    border-color: #1e40af;
+    color: white;
+    font-weight: 500;
+}
+.editbar-btn.primary-btn:hover {
+    background-color: #2563eb;
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.6);
+}
+
 
 /* Tooltip style */
 .editbar-btn[title]:hover::after {
@@ -1538,7 +1547,7 @@ main p {
     display: inline-block;
 }
 
-.editbar-dropdown, .editbar-panel {
+.editbar-dropdown { /* Removed .editbar-panel from this selector */
     position: absolute;
     background-color: #2a2a2a;
     border: 1px solid #444;
@@ -1549,10 +1558,6 @@ main p {
     min-width: 120px;
     top: calc(100% + 5px); /* Position below button */
     left: 0;
-}
-.editbar-panel {
-    min-width: 200px;
-    padding: 12px;
 }
 
 .editbar-dropdown button {
@@ -1570,24 +1575,8 @@ main p {
 .editbar-dropdown button:hover {
     background-color: #3a3a3a;
 }
-.editbar-dropdown.hidden, .editbar-panel.hidden {
+.editbar-dropdown.hidden {
     display: none;
-}
-
-.editbar-panel p {
-    font-size: 0.9rem;
-    color: #ccc;
-    margin-bottom: 8px;
-}
-.editbar-panel label {
-    display: block;
-    margin-bottom: 8px;
-    font-size: 0.85rem;
-    color: #aaa;
-}
-.editbar-panel input[type="range"] {
-    width: 100%;
-    margin-top: 4px;
 }
 
 
@@ -1624,12 +1613,44 @@ main p {
     }
 }
 
+/* Storyboard Strip */
+#storyboard-strip {
+    display: flex;
+    height: 50px; /* Height for storyboard thumbnails */
+    background-color: #2a2a2a;
+    border-bottom: 1px solid #333;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+    cursor: pointer;
+    align-items: center;
+    padding: 0 8px;
+    gap: 4px;
+}
+#storyboard-strip::-webkit-scrollbar {
+    display: none; /* Hide scrollbar */
+}
+.storyboard-thumb {
+    height: 40px;
+    object-fit: cover;
+    border: 2px solid transparent;
+    border-radius: 3px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.storyboard-thumb.active {
+    border-color: #3b82f6;
+}
+
 
 .timeline-ruler {
     height: 20px;
     background-color: #222;
     position: sticky;
-    top: 0;
+    top: 50px; /* Position below storyboard */
     z-index: 2;
     width: 2000px; /* Example wide track */
     background-image:
@@ -1654,6 +1675,9 @@ main p {
     position: relative;
     padding: 8px 0;
     width: 2000px; /* Example wide track */
+    display: flex;
+    flex-direction: column;
+    gap: 8px; /* Gap between tracks */
 }
 
 #timeline-playhead {
@@ -1680,21 +1704,33 @@ main p {
     border-top: 8px solid #e0e0e0;
 }
 
-.track {
-    height: 60px;
-    background: #252525;
+/* Base track style */
+.timeline-track { /* Changed from .track */
+    min-height: 60px; /* Minimum height, can expand with content */
     border-radius: 4px;
     position: relative;
+    overflow: visible; /* Clips can extend beyond track bounds if needed */
+    padding: 5px; /* Padding for clips inside */
 }
-.track.drag-over {
-    background-color: #333;
-    box-shadow: inset 0 0 10px #3b82f6;
+.timeline-track.drag-over {
+    background-color: rgba(59, 130, 246, 0.2);
+    box-shadow: inset 0 0 0 2px #3b82f6;
 }
+
+/* Specific track styles */
+.timeline-track.video-track {
+    background-color: #252525; /* Lighter stripe */
+}
+
+.timeline-track.audio-track {
+    background-color: #1f1f1f; /* Darker stripe */
+}
+
 
 .timeline-clip {
     position: absolute;
-    top: 5px;
-    height: 50px;
+    top: 5px; /* Adjusted for track padding */
+    height: 50px; /* Adjusted for track padding */
     background-color: #555; /* Default color */
     border: 1px solid #777;
     border-radius: 4px;
@@ -1706,12 +1742,16 @@ main p {
     display: flex;
     align-items: center;
     box-shadow: 0 2px 5px rgba(0,0,0,0.3);
-    cursor: move;
+    cursor: grab; /* Changed to grab for drag and drop */
 }
 .timeline-clip.selected {
     border-color: #e0e0e0;
     box-shadow: 0 0 8px rgba(224, 224, 224, 0.4);
 }
+.timeline-clip:active {
+    cursor: grabbing;
+}
+
 
 .clip-resizer {
     position: absolute;
@@ -2059,9 +2099,9 @@ main p {
 }
 
 
-/* --- Responsive Adjustments --- */
+/* --- Responsive Adjustments - Removed in Phase 10 as layout is simplified --- */
 /* At <1100px: Groups collapse into two sections: Left = Playback + Editing, Right = Transitions + View */
-@media (max-width: 1100px) {
+/* @media (max-width: 1100px) {
     .timeline-editbar {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -2071,7 +2111,7 @@ main p {
         gap: 4px;
     }
     .timeline-editbar .tool-group {
-        flex-wrap: wrap; /* Allow buttons to wrap */
+        flex-wrap: wrap;
         align-content: center;
         gap: 2px;
     }
@@ -2080,11 +2120,11 @@ main p {
     .transitions-tools { grid-area: 2 / 1; justify-content: flex-start; }
     .view-controls { grid-area: 2 / 2; justify-content: flex-end; }
 
-    .tool-group + .tool-group { margin-left: 0; } /* Reset margin */
-}
+    .tool-group + .tool-group { margin-left: 0; }
+} */
 
 /* At <800px: Entire Edit Bar becomes a scrollable horizontal strip */
-@media (max-width: 800px) {
+/* @media (max-width: 800px) {
     .timeline-editbar {
         display: flex;
         overflow-x: auto;
@@ -2111,32 +2151,28 @@ main p {
         flex-wrap: nowrap;
     }
     .tool-group + .tool-group { margin-left: 8px; }
-}
+} */
 
 /* At <600px: Collapsed icons only; tooltip replaces labels. */
-@media (max-width: 600px) {
+/* @media (max-width: 600px) {
     .editbar-btn {
-        padding: 6px; /* Icon-only size */
+        padding: 6px;
     }
-    .editbar-btn > span:not(.visually-hidden) { /* Hide button text/labels, rely on title for tooltip */
+    .editbar-btn > span:not(.visually-hidden) {
         display: none;
     }
-}
+} */
 
 
 @media (max-height: 900px) {
     #timeline-panel {
-        height: 180px;
+        height: 250px; /* Fixed height for Phase 10 */
     }
     #timeline-resizer {
-        bottom: 180px;
+        bottom: 250px; /* Fixed height for Phase 10 */
     }
     .generative-space-container.timeline-active #node-canvas {
         /* Adjusted for new timeline height and editbar */
-        height: calc(100% - 245px); /* 180px + 40px (editbar) + 25px (padding) */
-    }
-    /* Adjust height if timeline is expanded */
-    #timeline-panel[style*="height: 400px"] ~ #node-canvas {
-        height: calc(100% - 465px); /* Still 400px + 40px + 25px even with smaller viewport */
+        height: calc(100% - 315px); /* 250px (timeline) + 40px (editbar) + 25px (padding) */
     }
 }

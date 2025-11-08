@@ -2,7 +2,6 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-// FIX: The `LiveSession` type is not exported from "@google/genai". Removed it from the import.
 import { GoogleGenAI, Modality, FunctionDeclaration, Type, VideoGenerationReferenceType } from "@google/genai";
 
 // ─── Interfaces & Types ───
@@ -31,7 +30,10 @@ interface ConnectionState {
 interface ClipState {
     id: string;
     assetId: string;
+    // Fix: Added nodeId to ClipState to properly link a clip to its source node
+    nodeId: string; 
     nodeType: string;
+    trackId: string; // V1 for video, A1 for audio
     start: number; // in pixels
     duration: number; // in pixels
 }
@@ -51,16 +53,9 @@ interface UIState {
         currentTime: number; // in pixels
     };
     editbar: { // New: Edit Bar UI State
-        // FIX: Standardized activeTool types to camelCase and included all possible data-tool values from HTML
-        activeTool: 'cut' | 'trimStart' | 'trimEnd' | 'speed' | 'color' | 'crossfade' | 'timeRemap' | 'stepBack' | 'stepForward' |
-                    'playPause' | 'loopToggle' | 'duplicate' | 'delete' | 'linkUnlink' |
-                    'zoomIn' | 'zoomOut' | 'fitToView' | 'trackHeight' | 'snapToggle' | null;
-        snappingEnabled: boolean;
-        loopEnabled: boolean;
-        trackHeightMode: 'compact' | 'expanded';
+        activeTool: 'cut' | 'crossfade' | 'speed' | 'stepBack' | 'stepForward' | 'playPause' | 'delete' | 'exportTimeline' | 'duplicateClip' | null;
         playbackState: 'playing' | 'paused';
         speedDropdownOpen: boolean;
-        colorPanelOpen: boolean;
         zoomLevel: number; // 1 = 100%, 0.5 = 50%, etc.
     };
 }
@@ -89,6 +84,8 @@ interface GalleryAsset {
     thumbnail: string; // This will be the blob URL for display
     meta?: Record<string, string>;
     sourceVideo?: any; // To store the video object from the Veo API response
+    // Add full audio/image data for download functionality if needed, or rely on thumbnail
+    originalMimeType?: string; // Store original mime type for downloads
 }
 
 // ─── Constants & Global Registry ───
@@ -96,8 +93,8 @@ const modelRegistry: Record<string, { name: string, type: string, generative: bo
     prompt: { name: 'Prompt', type: 'Input', generative: false },
     nanobanana: { name: 'NanoBanana', type: 'Image Gen', generative: true },
     tts: { name: 'Gemini TTS', type: 'Audio Gen', generative: true },
-    veo3: { name: 'Veo3', type: 'Video Gen', generative: true },
-    veo3_1: { name: 'Veo3.1', type: 'Multi-Modal Video Gen', generative: true },
+    veo3: { name: 'Veo', type: 'Video Gen', generative: true },
+    veo3_1: { name: 'Veo Multi-Image', type: 'Multi-Modal Video Gen', generative: true },
     veo_extend: { name: 'Veo Extend', type: 'Video Extension', generative: true },
     output: { name: 'Output', type: 'Final Asset', generative: false },
     dummy: { name: 'Dummy Space', type: 'Utility', generative: false }, // For the dummy node
@@ -246,7 +243,8 @@ const AI = {
                         nodeId: '', // To be filled by runModel
                         nodeType: 'nanobanana',
                         thumbnail: imageUrl,
-                        meta: { resolution: 'Generated' }
+                        meta: { resolution: 'Generated' },
+                        originalMimeType: 'image/png'
                     };
                 }
             }
@@ -278,7 +276,8 @@ const AI = {
                     nodeId: '', // To be filled by runModel
                     nodeType: 'tts',
                     thumbnail: audioUrl,
-                    meta: { type: 'Audio' }
+                    meta: { type: 'Audio' },
+                    originalMimeType: 'audio/wav'
                 };
             }
             throw new Error("No audio data returned from API.");
@@ -370,7 +369,8 @@ const AI = {
                     nodeType: node.type,
                     thumbnail: videoUrl,
                     meta: { resolution: '720p Video' },
-                    sourceVideo: videoObjectForExtension
+                    sourceVideo: videoObjectForExtension,
+                    originalMimeType: 'video/mp4'
                 };
             } catch (e: any) {
                 if (e.message.includes('Requested entity was not found')) {
@@ -449,7 +449,8 @@ const AI = {
                     nodeType: node.type,
                     thumbnail: videoUrl,
                     meta: { resolution: '720p Video' },
-                    sourceVideo: videoObjectForExtension
+                    sourceVideo: videoObjectForExtension,
+                    originalMimeType: 'video/mp4'
                 };
             } catch (e: any) {
                 if (e.message.includes('Requested entity was not found')) {
@@ -518,7 +519,8 @@ const AI = {
                     nodeType: node.type,
                     thumbnail: videoUrl,
                     meta: { resolution: '720p Extended' },
-                    sourceVideo: videoObjectForExtension
+                    sourceVideo: videoObjectForExtension,
+                    originalMimeType: 'video/mp4'
                 };
             } catch (e: any) {
                 if (e.message.includes('Requested entity was not found')) {
@@ -602,7 +604,10 @@ const getDefaultProjectState = (): ProjectState => ({
     ],
     connections: [], // No default connections
     timeline: {
-        tracks: [{ id: 'V1', clips: [] }]
+        tracks: [
+            { id: 'V1', clips: [] }, // Video Track
+            { id: 'A1', clips: [] }  // Audio Track
+        ]
     },
     ui: {
         selectedNodeIds: [], // Start with no selected nodes
@@ -613,12 +618,8 @@ const getDefaultProjectState = (): ProjectState => ({
         timeline: { currentTime: 50 },
         editbar: { // Initialize editbar state
             activeTool: null,
-            snappingEnabled: true,
-            loopEnabled: false,
-            trackHeightMode: 'compact',
             playbackState: 'paused',
             speedDropdownOpen: false,
-            colorPanelOpen: false,
             zoomLevel: 1 // Default zoom
         }
     }
@@ -771,20 +772,25 @@ const stateManager = {
                 return { nodes: newNodes, connections: newConnections, ui: { ...prevState.ui, selectedNodeIds: [] } };
             });
         },
-        addClipToTimeline: (assetId: string, nodeType: string, trackId: string = 'V1', start: number = 10) => {
+        // Fix: Added nodeId to the parameters for addClipToTimeline
+        addClipToTimeline: (assetId: string, nodeId: string, nodeType: string, start: number = 10, duration: number = 140) => {
             stateManager.setState(prevState => {
+                const targetTrackId = nodeType === 'tts' ? 'A1' : 'V1'; // Audio to A1, others to V1
                 const newClip: ClipState = {
                     id: `clip-${Date.now()}`,
                     assetId,
+                    // Fix: Ensure nodeId is included in the new clip
+                    nodeId, 
                     nodeType,
+                    trackId: targetTrackId,
                     start,
-                    duration: 140, // default width
+                    duration,
                 };
                 return {
                     timeline: {
                         ...prevState.timeline,
                         tracks: prevState.timeline.tracks.map(track =>
-                            track.id === trackId ? { ...track, clips: [...track.clips, newClip] } : track
+                            track.id === targetTrackId ? { ...track, clips: [...track.clips, newClip] } : track
                         )
                     }
                 };
@@ -800,6 +806,39 @@ const stateManager = {
                     }))
                 }
             }));
+        },
+        deleteClip: (clipId: string) => {
+            stateManager.setState(prevState => ({
+                timeline: {
+                    ...prevState.timeline,
+                    tracks: prevState.timeline.tracks.map(track => ({
+                        ...track,
+                        clips: track.clips.filter(clip => clip.id !== clipId)
+                    }))
+                },
+                ui: { ...prevState.ui, selectedClipId: prevState.ui.selectedClipId === clipId ? null : prevState.ui.selectedClipId }
+            }));
+        },
+        duplicateClip: (clipId: string) => {
+            stateManager.setState(prevState => {
+                let newClip: ClipState | null = null;
+                const newTracks = prevState.timeline.tracks.map(track => {
+                    const originalClip = track.clips.find(clip => clip.id === clipId);
+                    if (originalClip) {
+                        newClip = {
+                            ...originalClip,
+                            id: `clip-${Date.now()}`,
+                            start: originalClip.start + 20, // Offset a bit
+                        };
+                        return { ...track, clips: [...track.clips, newClip] };
+                    }
+                    return track;
+                });
+                if (newClip) {
+                    UI.Feedback.showToast('Clip duplicated successfully!');
+                }
+                return { timeline: { ...prevState.timeline, tracks: newTracks } };
+            });
         },
         setTimelinePlayhead: (position: number) => {
             stateManager.setState(prevState => ({
@@ -865,9 +904,7 @@ const stateManager = {
 
                 // Close dropdowns if switching tools or deactivating current
                 let speedDropdownOpen = prevState.ui.editbar.speedDropdownOpen;
-                let colorPanelOpen = prevState.ui.editbar.colorPanelOpen;
                 if (toolName !== 'speed' && speedDropdownOpen) speedDropdownOpen = false;
-                if (toolName !== 'color' && colorPanelOpen) colorPanelOpen = false;
 
                 return {
                     ui: {
@@ -876,21 +913,10 @@ const stateManager = {
                             ...prevState.ui.editbar,
                             activeTool: newTool,
                             speedDropdownOpen,
-                            colorPanelOpen,
                         }
                     }
                 };
             });
-        },
-        toggleSnapping: () => {
-            stateManager.setState(prevState => ({
-                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, snappingEnabled: !prevState.ui.editbar.snappingEnabled } }
-            }));
-        },
-        toggleLoop: () => {
-            stateManager.setState(prevState => ({
-                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, loopEnabled: !prevState.ui.editbar.loopEnabled } }
-            }));
         },
         setPlaybackState: (state: UIState['editbar']['playbackState']) => {
             stateManager.setState(prevState => ({
@@ -906,33 +932,56 @@ const stateManager = {
                 };
             });
         },
-        toggleTrackHeightMode: () => {
-            stateManager.setState(prevState => ({
-                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, trackHeightMode: prevState.ui.editbar.trackHeightMode === 'compact' ? 'expanded' : 'compact' } }
-            }));
-        },
         setSpeedDropdownOpen: (isOpen: boolean) => {
             stateManager.setState(prevState => ({
                 ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, speedDropdownOpen: isOpen, activeTool: isOpen ? 'speed' : null } }
             }));
         },
-        setColorPanelOpen: (isOpen: boolean) => {
-            stateManager.setState(prevState => ({
-                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, colorPanelOpen: isOpen, activeTool: isOpen ? 'color' : null } }
-            }));
-        },
-        zoomTimeline: (type: 'in' | 'out' | 'fit') => {
-            stateManager.setState(prevState => {
-                let newZoom = prevState.ui.editbar.zoomLevel;
-                if (type === 'in') newZoom = Math.min(4, newZoom * 1.2);
-                else if (type === 'out') newZoom = Math.max(0.25, newZoom / 1.2);
-                else if (type === 'fit') newZoom = 1; // Reset to 1 for now
-
-                return {
-                    ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, zoomLevel: newZoom } }
+        exportTimeline: () => {
+            UI.Feedback.showToast('Exporting project... (simulated)');
+            setTimeout(() => {
+                const state = stateManager.getState();
+                // Create a simplified project structure for export
+                const exportData = {
+                    projectId: state.id,
+                    projectName: state.name,
+                    timeline: {
+                        tracks: state.timeline.tracks.map(track => ({
+                            id: track.id,
+                            clips: track.clips.map(clip => {
+                                // Fix: Use clip.nodeId to find the sourceNode
+                                const sourceNode = state.nodes.find(n => n.id === clip.nodeId);
+                                const asset = sourceNode?.assets.find(a => a.id === clip.assetId);
+                                return {
+                                    id: clip.id,
+                                    assetId: clip.assetId,
+                                    nodeType: clip.nodeType,
+                                    trackId: clip.trackId,
+                                    start: clip.start,
+                                    duration: clip.duration,
+                                    // Include direct link or identifier for assets
+                                    assetSource: asset?.thumbnail, // Blob URL
+                                    originalMimeType: asset?.originalMimeType
+                                };
+                            })
+                        }))
+                    }
                 };
-            });
-        }
+                const stateString = JSON.stringify(exportData, null, 2);
+                const blob = new Blob([stateString], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${state.name.replace(/\s+/g, '_') || 'timeline_export'}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                UI.Feedback.showToast('Export complete!', 'success');
+            }, 2000); // Simulate network delay
+        },
+        // Placeholder for crossfade - actual implementation would be more complex
+        applyCrossfade: (clipId: string) => {
+            UI.Feedback.showToast(`Applied crossfade to clip ${clipId} (simulated)`, 'success');
+        },
     }
 };
 
@@ -1086,7 +1135,8 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
     const connectionsEl = document.getElementById('node-connections');
     const timelinePanel = document.getElementById('timeline-panel');
     const timelineEditbar = document.getElementById('timeline-editbar');
-    if (!viewport || !connectionsEl || !timelinePanel || !timelineEditbar) return;
+    const storyboardStrip = document.getElementById('storyboard-strip');
+    if (!viewport || !connectionsEl || !timelinePanel || !timelineEditbar || !storyboardStrip) return;
 
     const existingNodeIds = Array.from(viewport.querySelectorAll<HTMLElement>('.node')).map(n => n.id);
     const stateNodeIds = state.nodes.map(n => n.id);
@@ -1168,6 +1218,8 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
             clipEl.style.width = `${clip.duration}px`;
             clipEl.textContent = `${modelRegistry[clip.nodeType]?.name || 'Clip'}`;
             clipEl.tabIndex = 0;
+            clipEl.setAttribute('draggable', 'true'); // Make clips draggable for reordering or moving between tracks
+
             clipEl.classList.toggle('selected', clip.id === state.ui.selectedClipId);
 
             const resizerStart = document.createElement('div');
@@ -1181,6 +1233,30 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
         });
     });
 
+    // Render storyboard strip
+    storyboardStrip.innerHTML = '';
+    const videoTrack = state.timeline.tracks.find(t => t.id === 'V1');
+    if (videoTrack) {
+        videoTrack.clips.forEach(clip => {
+            // Fix: Access clip.nodeId as it now exists on ClipState
+            const sourceNode = state.nodes.find(n => n.id === clip.nodeId);
+            const asset = sourceNode?.assets.find(a => a.id === clip.assetId);
+            if (asset) {
+                const thumbEl = document.createElement('img');
+                thumbEl.src = asset.thumbnail;
+                thumbEl.className = 'storyboard-thumb';
+                thumbEl.dataset.clipId = clip.id;
+                thumbEl.style.left = `${clip.start}px`; // Position thumbnail based on clip start
+                thumbEl.style.width = `${clip.duration * (timelineZoomFactor)}px`; // Adjust thumbnail width with zoom
+                thumbEl.style.height = `40px`; // Fixed height for storyboard thumbnails
+                thumbEl.classList.toggle('active', clip.id === state.ui.selectedClipId);
+                thumbEl.setAttribute('aria-label', `Storyboard thumbnail for ${modelRegistry[clip.nodeType]?.name || 'Clip'}`);
+                storyboardStrip.appendChild(thumbEl);
+            }
+        });
+    }
+
+
     // --- Update Edit Bar UI States ---
     const editbarState = state.ui.editbar;
     const selectedClipId = state.ui.selectedClipId;
@@ -1192,48 +1268,31 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
         playPauseBtn.setAttribute('aria-pressed', String(editbarState.playbackState === 'playing'));
         playPauseBtn.innerHTML = editbarState.playbackState === 'playing' ? '❚❚' : '▶';
     }
-    const loopBtn = document.getElementById('editbar-loop-toggle');
-    if (loopBtn) {
-        loopBtn.classList.toggle('active', editbarState.loopEnabled);
-        loopBtn.setAttribute('aria-pressed', String(editbarState.loopEnabled));
-    }
 
     // Editing tools (disabled if no clip selected)
     document.querySelectorAll('.editing-tools .editbar-btn, .transitions-tools .editbar-btn').forEach(btn => {
-        if (selectedClipId === null) {
-            btn.classList.add('disabled');
-            btn.setAttribute('aria-disabled', 'true');
-        } else {
-            btn.classList.remove('disabled');
-            btn.removeAttribute('aria-disabled');
+        const toolName = (btn as HTMLElement).dataset.tool;
+        // The delete and duplicate button should only be enabled if a clip is selected.
+        if (toolName === 'delete' || toolName === 'duplicateClip' || toolName === 'cut' || toolName === 'crossfade') {
+            if (selectedClipId === null) {
+                btn.classList.add('disabled');
+                btn.setAttribute('aria-disabled', 'true');
+            } else {
+                btn.classList.remove('disabled');
+                btn.removeAttribute('aria-disabled');
+            }
         }
     });
 
     // Active tool highlighting
     document.querySelectorAll('.tool-group .editbar-btn').forEach(btn => {
-        const toolName = (btn as HTMLElement).dataset.tool; // FIX: Explicitly cast to HTMLElement to ensure dataset is available
+        const toolName = (btn as HTMLElement).dataset.tool;
         btn.classList.toggle('active', editbarState.activeTool === toolName);
     });
 
-    // Snapping toggle
-    const snapBtn = document.getElementById('editbar-snap-toggle');
-    if (snapBtn) {
-        snapBtn.classList.toggle('active', editbarState.snappingEnabled);
-        snapBtn.setAttribute('aria-pressed', String(editbarState.snappingEnabled));
-    }
-
-    // Track height toggle
-    const trackHeightBtn = document.getElementById('editbar-track-height-toggle');
-    if (trackHeightBtn) {
-        trackHeightBtn.classList.toggle('active', editbarState.trackHeightMode === 'expanded');
-        trackHeightBtn.setAttribute('aria-pressed', String(editbarState.trackHeightMode === 'expanded'));
-    }
-
-    // Speed Dropdown & Color Panel visibility
+    // Speed Dropdown visibility
     const speedDropdown = document.getElementById('speed-control-dropdown');
-    const colorPanel = document.getElementById('color-adjust-panel');
     if (speedDropdown) speedDropdown.classList.toggle('hidden', !editbarState.speedDropdownOpen);
-    if (colorPanel) colorPanel.classList.toggle('hidden', !editbarState.colorPanelOpen);
 };
 
 const renderAppFromState = (state: ProjectState) => {
@@ -1253,15 +1312,10 @@ const renderAppFromState = (state: ProjectState) => {
     if (mainSidebar) mainSidebar.classList.toggle('collapsed', !state.ui.sidebarOpen);
     if (propertiesSidebar) propertiesSidebar.classList.toggle('collapsed', !state.ui.propertiesSidebarOpen);
 
-    // Update timeline panel height based on trackHeightMode
+    // Timeline panel height fixed in Phase 10
     if (timelinePanel) {
-        if (state.ui.editbar.trackHeightMode === 'expanded') {
-            timelinePanel.style.height = '400px'; // Example expanded height
-            if (timelineResizer) timelineResizer.style.bottom = '400px';
-        } else {
-            timelinePanel.style.height = '250px'; // Default compact height
-            if (timelineResizer) timelineResizer.style.bottom = '250px';
-        }
+        timelinePanel.style.height = '250px'; // Fixed height
+        if (timelineResizer) timelineResizer.style.bottom = '250px';
     }
 
 
@@ -1377,7 +1431,6 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
                         <button id="zoom-in-btn" title="Zoom In" aria-label="Zoom In">+</button>
                         <button id="zoom-out-btn" title="Zoom Out" aria-label="Zoom Out">-</button>
                         <button id="zoom-reset-btn" title="Reset View" aria-label="Reset View">◎</button>
-                        <button id="snap-grid-btn" title="Toggle Snap Grid" aria-label="Toggle Snap Grid">⊞</button>
                     </div>
                     <div id="canvas-viewport">
                         <svg id="node-connections" width="100%" height="100%" aria-hidden="true"></svg>
@@ -1394,21 +1447,15 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
                         <button class="editbar-btn" id="editbar-play-pause" data-tool="playPause" aria-label="Play / Pause" title="Play / Pause (Space)">▶</button>
                         <button class="editbar-btn" id="editbar-step-back" data-tool="stepBack" aria-label="Step Back" title="Step Back (Left Arrow)">⏮</button>
                         <button class="editbar-btn" id="editbar-step-forward" data-tool="stepForward" aria-label="Step Forward" title="Step Forward (Right Arrow)">⏭</button>
-                        <button class="editbar-btn" id="editbar-loop-toggle" data-tool="loopToggle" aria-label="Loop Playback" title="Loop Playback (L)">🔁</button>
                       </div>
                       <div class="tool-group editing-tools">
                         <button class="editbar-btn" id="editbar-cut" data-tool="cut" aria-label="Cut Clip" title="Cut Clip (C)">✂</button>
-                        <button class="editbar-btn" id="editbar-duplicate" data-tool="duplicate" aria-label="Duplicate Clip" title="Duplicate Clip (D)">🔁</button>
-                        <button class="editbar-btn" id="editbar-delete" data-tool="delete" aria-label="Delete Clip" title="Delete Clip (Delete)">🧹</button>
-                        <button class="editbar-btn" id="editbar-trim-start" data-tool="trimStart" aria-label="Trim Clip Start" title="Trim Clip Start">📐</button>
-                        <button class="editbar-btn" id="editbar-trim-end" data-tool="trimEnd" aria-label="Trim Clip End" title="Trim Clip End">📏</button>
-                        <button class="editbar-btn" id="editbar-link-unlink" data-tool="linkUnlink" aria-label="Link / Unlink" title="Link / Unlink">⛓</button>
-                      </div>
-                      <div class="tool-group transitions-tools">
+                        <button class="editbar-btn" id="editbar-delete" data-tool="delete" aria-label="Delete Clip" title="Delete Clip (Delete)">🗑</button>
                         <button class="editbar-btn" id="editbar-crossfade" data-tool="crossfade" aria-label="Apply Crossfade" title="Apply Crossfade">⧉</button>
-                        <button class="editbar-btn" id="editbar-time-remap" data-tool="timeRemap" aria-label="Time Remap" title="Time Remap">🕒</button>
+                      </div>
+                      <div class="tool-group utility-export-tools">
                         <div class="editbar-dropdown-wrapper">
-                            <button class="editbar-btn" id="editbar-speed-control" data-tool="speed" aria-label="Speed Control" title="Speed Control (Alt + S)">🐢/🚀</button>
+                            <button class="editbar-btn" id="editbar-speed-control" data-tool="speed" aria-label="Speed Control" title="Speed Control">⚡</button>
                             <div class="editbar-dropdown hidden" id="speed-control-dropdown">
                                 <button data-speed="0.25x">0.25×</button>
                                 <button data-speed="0.5x">0.5×</button>
@@ -1417,29 +1464,18 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
                                 <button data-speed="4x">4×</button>
                             </div>
                         </div>
-                        <div class="editbar-panel-wrapper">
-                            <button class="editbar-btn" id="editbar-color-adjust" data-tool="color" aria-label="Color Adjust" title="Color Adjust (Alt + C)">🎨</button>
-                            <div class="editbar-panel hidden" id="color-adjust-panel">
-                                <p>Color Adjustment Controls</p>
-                                <!-- Example controls -->
-                                <label>Exposure: <input type="range" min="-10" max="10" value="0"></label>
-                                <label>Contrast: <input type="range" min="0" max="2" value="1" step="0.1"></label>
-                            </div>
-                        </div>
-                      </div>
-                      <div class="tool-group view-controls">
-                        <button class="editbar-btn" id="editbar-zoom-in" data-tool="zoomIn" aria-label="Zoom In Timeline" title="Zoom In Timeline (Alt + +)">🔎</button>
-                        <button class="editbar-btn" id="editbar-zoom-out" data-tool="zoomOut" aria-label="Zoom Out Timeline" title="Zoom Out Timeline (Alt + -)">🔍</button>
-                        <button class="editbar-btn" id="editbar-fit-to-view" data-tool="fitToView" aria-label="Fit Timeline to View" title="Fit Timeline to View (Shift + Z)">📏</button>
-                        <button class="editbar-btn" id="editbar-track-height-toggle" data-tool="trackHeight" aria-label="Toggle Track Height" title="Toggle Track Height">🎚</button>
-                        <button class="editbar-btn" id="editbar-snap-toggle" data-tool="snapToggle" aria-label="Toggle Snapping" title="Toggle Snapping (S)">🧭</button>
+                        <button class="editbar-btn primary-btn" id="editbar-export-timeline" data-tool="exportTimeline" aria-label="Export Timeline" title="Export Timeline (E)">📤</button>
                       </div>
                     </div>
                     <div class="timeline-content">
                         <div class="timeline-preview"><div class="preview-placeholder">Preview</div></div>
                         <div class="timeline-tracks-container">
+                             <div id="storyboard-strip"></div>
                              <div class="timeline-ruler"></div>
-                             <div class="timeline-tracks"><div id="timeline-track-V1" class="track"></div></div>
+                             <div class="timeline-tracks">
+                                 <div id="timeline-track-V1" class="timeline-track video-track" data-track-id="V1" aria-label="Video Track"></div>
+                                 <div id="timeline-track-A1" class="timeline-track audio-track" data-track-id="A1" aria-label="Audio Track"></div>
+                             </div>
                         </div>
                         <div id="timeline-playhead"></div>
                     </div>
@@ -1454,7 +1490,6 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
     stateManager.emit();
 };
 
-// FIX: Added 'elements' as a parameter to renderGallery
 const renderGallery = (mainContent: HTMLElement, elements: ReturnType<typeof getUIElements>) => {
     const headerTitle = document.querySelector<HTMLElement>('header .title');
     if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
@@ -1490,13 +1525,11 @@ const renderGallery = (mainContent: HTMLElement, elements: ReturnType<typeof get
     }
 
     mainContent.innerHTML = content;
-    // FIX: Passed 'elements' to setupGalleryInteractions
     setupGalleryInteractions(elements);
 };
 
 // ─── Live Agent Module ───
 const LiveAgent = {
-    // FIX: Changed type from `LiveSession` to `any` since it's not an exported type.
     liveSession: null as any | null,
     inputAudioContext: null as AudioContext | null,
     outputAudioContext: null as AudioContext | null,
@@ -1689,7 +1722,6 @@ const LiveAgent = {
     }
 };
 
-// FIX: Added 'elements' as a parameter to renderContent
 const renderContent = (mainContent: HTMLElement, contentTitle: string, elements: ReturnType<typeof getUIElements>) => {
     // Clean up live session if navigating away
     if (contentTitle !== 'Live Agent' && LiveAgent.liveSession) LiveAgent.stop();
@@ -1706,7 +1738,6 @@ const renderContent = (mainContent: HTMLElement, contentTitle: string, elements:
     } else if (contentTitle === 'Generative Space') {
         renderGenerativeSpace(mainContent);
     } else if (contentTitle === 'Gallery') {
-        // FIX: Passed 'elements' to renderGallery
         renderGallery(mainContent, elements);
     } else if (contentTitle === 'Live Agent') {
         LiveAgent.render(mainContent);
@@ -1776,7 +1807,6 @@ const loadProject = (projectId: string) => {
         allProjectsData.activeProjectId = projectId;
         localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
         stateManager.replaceState(projectToLoad);
-        // FIX: Get elements before calling renderContent
         const elements = getUIElements();
         if (elements) {
             renderContent(elements.mainContent, 'Generative Space', elements);
@@ -1807,7 +1837,6 @@ const setupNavigationListeners = (elements: ReturnType<typeof getUIElements>) =>
         });
         target.classList.add('active');
         target.setAttribute('aria-current', 'page');
-        // FIX: Passed 'elements' to renderContent
         renderContent(mainContent, contentTitle, elements);
     };
 
@@ -1820,7 +1849,7 @@ const setupNavigationListeners = (elements: ReturnType<typeof getUIElements>) =>
 
 const setupPropertiesSidebarEventHandlers = (elements: ReturnType<typeof getUIElements>) => {
     if (!elements) return;
-    const { propertiesSidebar, collapsePropertiesBtn, sidebarResizer, lightboxOverlay } = elements;
+    const { propertiesSidebar, collapsePropertiesBtn, sidebarResizer } = elements;
 
     collapsePropertiesBtn.addEventListener('click', () => {
         stateManager.actions.setPropertiesSidebarOpen(!propertiesSidebar.classList.contains('collapsed'));
@@ -1887,6 +1916,9 @@ const setupPropertiesSidebarEventHandlers = (elements: ReturnType<typeof getUIEl
             target.classList.add('dragging');
             e.dataTransfer?.setData('text/plain', target.dataset.assetId || '');
             e.dataTransfer?.setData('text/nodetype', target.dataset.nodeType || '');
+            // Fix: Add nodeId to dataTransfer for use when dropping onto timeline
+            e.dataTransfer?.setData('text/nodeid', target.dataset.nodeId || ''); 
+            e.dataTransfer?.setDragImage(target, 0, 0); // Use a cleaner drag image
         }
     });
     propertiesSidebar.addEventListener('dragend', (e: DragEvent) => {
@@ -1911,8 +1943,10 @@ const setupGenerativeSpaceEventHandlers = () => {
     const toggleTimelineBtn = document.getElementById('toggle-timeline-btn');
     const projectTitleEl = document.getElementById('project-title');
     const timelineEditbar = document.getElementById('timeline-editbar');
+    const storyboardStrip = document.getElementById('storyboard-strip');
 
-    if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn || !projectTitleEl || !promptInput || !timelineEditbar) return;
+
+    if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn || !projectTitleEl || !promptInput || !timelineEditbar || !storyboardStrip) return;
 
     toggleTimelineBtn.addEventListener('click', () => {
         stateManager.actions.toggleTimeline();
@@ -2156,22 +2190,58 @@ const setupGenerativeSpaceEventHandlers = () => {
         const playhead = document.querySelector<HTMLElement>('#timeline-playhead');
         if (!trackContainer || !ruler || !playhead) return;
 
+        // Storyboard thumbnail click
+        storyboardStrip.addEventListener('click', (e) => {
+            const targetThumb = (e.target as HTMLElement).closest<HTMLElement>('.storyboard-thumb');
+            if (targetThumb) {
+                const clipId = targetThumb.dataset.clipId;
+                const state = stateManager.getState();
+                let targetClip: ClipState | undefined;
+                for (const track of state.timeline.tracks) {
+                    targetClip = track.clips.find(c => c.id === clipId);
+                    if (targetClip) break;
+                }
+                if (targetClip) {
+                    stateManager.actions.setSelectedClip(targetClip.id);
+                    stateManager.actions.setTimelinePlayhead(targetClip.start);
+                }
+            }
+        });
+
+        // Drop asset onto timeline track
         trackContainer.addEventListener('dragover', (e: DragEvent) => {
             e.preventDefault();
-            (e.currentTarget as HTMLElement).classList.add('drag-over');
+            const target = e.target as HTMLElement;
+            const targetTrack = target.closest<HTMLElement>('.timeline-track');
+            if (targetTrack) {
+                targetTrack.classList.add('drag-over');
+            }
         });
         trackContainer.addEventListener('dragleave', (e: DragEvent) => {
-            (e.currentTarget as HTMLElement).classList.remove('drag-over');
+            const target = e.target as HTMLElement;
+            const targetTrack = target.closest<HTMLElement>('.timeline-track');
+            if (targetTrack) {
+                targetTrack.classList.remove('drag-over');
+            }
         });
         trackContainer.addEventListener('drop', (e: DragEvent) => {
             e.preventDefault();
-            (e.currentTarget as HTMLElement).classList.remove('drag-over');
+            const target = e.target as HTMLElement;
+            const targetTrack = target.closest<HTMLElement>('.timeline-track');
+            if (!targetTrack) return;
+            targetTrack.classList.remove('drag-over');
+
             const assetId = e.dataTransfer?.getData('text/plain');
+            // Fix: Retrieve nodeId from dataTransfer
+            const nodeId = e.dataTransfer?.getData('text/nodeid');
             const nodeType = e.dataTransfer?.getData('text/nodetype');
-            if (assetId && nodeType) {
-                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            const trackId = targetTrack.dataset.trackId;
+
+            // Fix: Pass nodeId to addClipToTimeline
+            if (assetId && nodeId && nodeType && trackId) {
+                const rect = targetTrack.getBoundingClientRect();
                 const x = e.clientX - rect.left;
-                stateManager.actions.addClipToTimeline(assetId, nodeType, 'V1', x);
+                stateManager.actions.addClipToTimeline(assetId, nodeId, nodeType, x);
             }
         });
 
@@ -2192,10 +2262,8 @@ const setupGenerativeSpaceEventHandlers = () => {
             activeClip.startLeft = clipEl.offsetLeft;
             activeClip.startWidth = clipEl.offsetWidth;
 
-            if (target.classList.contains('clip-resizer-start')) {
-                activeClip.action = 'resize-start';
-            } else if (target.classList.contains('clip-resizer-end')) {
-                activeClip.action = 'resize-end';
+            if (target.classList.contains('clip-resizer')) {
+                activeClip.action = target.classList.contains('start') ? 'resize-start' : 'resize-end';
             } else {
                 activeClip.action = 'drag';
             }
@@ -2258,82 +2326,60 @@ const setupGenerativeSpaceEventHandlers = () => {
         const target = e.target as HTMLElement;
         const button = target.closest<HTMLButtonElement>('.editbar-btn');
         const speedOption = target.closest<HTMLButtonElement>('#speed-control-dropdown button');
-        const colorAdjustBtn = document.getElementById('editbar-color-adjust');
 
         if (button) {
-            // FIX: Ensure toolName is correctly cast to the wider union type
             const toolName = (button.dataset.tool || null) as UIState['editbar']['activeTool'];
             if (!toolName) return;
 
             // Handle disabled buttons first
-            if (button.classList.contains('disabled')) {
+            if (button.classList.contains('disabled') && toolName !== 'playPause' && toolName !== 'stepBack' && toolName !== 'stepForward') {
                 UI.Feedback.showToast('Select a clip first!', 'error');
                 return;
             }
 
             switch (toolName) {
-                // FIX: Update case names to match camelCase types in UIState
                 case 'playPause':
                     const currentState = stateManager.getState().ui.editbar.playbackState;
                     stateManager.actions.setPlaybackState(currentState === 'playing' ? 'paused' : 'playing');
                     break;
-                // FIX: Update case names to match camelCase types in UIState and pass correct type to toggleEditbarTool
                 case 'stepBack':
                     stateManager.actions.stepPlayhead('back', 10); // 10px step for now
-                    stateManager.actions.toggleEditbarTool('stepBack'); // Activate visually for a moment
-                    setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                    // stateManager.actions.toggleEditbarTool('stepBack'); // Activate visually for a moment
+                    // setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
                     break;
-                // FIX: Update case names to match camelCase types in UIState and pass correct type to toggleEditbarTool
                 case 'stepForward':
                     stateManager.actions.stepPlayhead('forward', 10); // 10px step for now
-                    stateManager.actions.toggleEditbarTool('stepForward'); // Activate visually for a moment
-                    setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                    // stateManager.actions.toggleEditbarTool('stepForward'); // Activate visually for a moment
+                    // setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
                     break;
-                // FIX: Update case names to match camelCase types in UIState
-                case 'loopToggle':
-                    stateManager.actions.toggleLoop();
+                case 'cut':
+                    // Implement cut logic here
+                    UI.Feedback.showToast(`Clip ${stateManager.getState().ui.selectedClipId} cut! (simulated)`, 'success');
+                    stateManager.actions.toggleEditbarTool(toolName);
                     break;
-                // FIX: Update case names to match camelCase types in UIState
-                case 'snapToggle':
-                    stateManager.actions.toggleSnapping();
+                case 'delete':
+                    if (stateManager.getState().ui.selectedClipId) {
+                        stateManager.actions.deleteClip(stateManager.getState().ui.selectedClipId!);
+                        UI.Feedback.showToast('Clip deleted!', 'success');
+                    }
                     break;
-                // FIX: Update case names to match camelCase types in UIState
-                case 'trackHeight':
-                    stateManager.actions.toggleTrackHeightMode();
+                case 'crossfade':
+                    if (stateManager.getState().ui.selectedClipId) {
+                        stateManager.actions.applyCrossfade(stateManager.getState().ui.selectedClipId!);
+                    }
+                    stateManager.actions.toggleEditbarTool(toolName);
                     break;
                 case 'speed':
                     const isSpeedOpen = stateManager.getState().ui.editbar.speedDropdownOpen;
                     stateManager.actions.setSpeedDropdownOpen(!isSpeedOpen);
-                    // Ensure color panel is closed if speed opens
-                    if (!isSpeedOpen) stateManager.actions.setColorPanelOpen(false);
                     break;
-                case 'color':
-                    const isColorOpen = stateManager.getState().ui.editbar.colorPanelOpen;
-                    stateManager.actions.setColorPanelOpen(!isColorOpen);
-                    // Ensure speed dropdown is closed if color opens
-                    if (!isColorOpen) stateManager.actions.setSpeedDropdownOpen(false);
+                case 'exportTimeline':
+                    stateManager.actions.exportTimeline();
                     break;
-                // FIX: Update case names to match camelCase types in UIState
-                case 'zoomIn':
-                    stateManager.actions.zoomTimeline('in');
+                case 'duplicateClip': // Placeholder for context menu action
+                    // This action would ideally be triggered via context menu
                     break;
-                // FIX: Update case names to match camelCase types in UIState
-                case 'zoomOut':
-                    stateManager.actions.zoomTimeline('out');
-                    break;
-                // FIX: Update case names to match camelCase types in UIState
-                case 'fitToView':
-                    stateManager.actions.zoomTimeline('fit');
-                    break;
-                // Default toggle for simple active states (now explicitly listing all direct toggle tools)
-                case 'cut':
-                case 'duplicate':
-                case 'delete':
-                case 'trimStart':
-                case 'trimEnd':
-                case 'linkUnlink':
-                case 'crossfade':
-                case 'timeRemap':
+                default:
                     stateManager.actions.toggleEditbarTool(toolName);
                     break;
             }
@@ -2341,9 +2387,6 @@ const setupGenerativeSpaceEventHandlers = () => {
             console.log('Set speed to:', speedOption.dataset.speed);
             UI.Feedback.showToast(`Speed set to ${speedOption.dataset.speed}`);
             stateManager.actions.setSpeedDropdownOpen(false); // Close dropdown after selection
-        } else if (!target.closest('#color-adjust-panel') && colorAdjustBtn && stateManager.getState().ui.editbar.colorPanelOpen) {
-             // Close color panel if clicking outside it and it's open
-            stateManager.actions.setColorPanelOpen(false);
         }
     });
 
@@ -2364,68 +2407,34 @@ const setupGenerativeSpaceEventHandlers = () => {
             case 'ArrowLeft': // Step Back
                 e.preventDefault();
                 stateManager.actions.stepPlayhead('back', 10);
-                stateManager.actions.toggleEditbarTool('stepBack'); // Use correct type
-                setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
                 break;
             case 'ArrowRight': // Step Forward
                 e.preventDefault();
                 stateManager.actions.stepPlayhead('forward', 10);
-                stateManager.actions.toggleEditbarTool('stepForward'); // Use correct type
-                setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
                 break;
-            case 'l': // L for Loop Toggle
-            case 'L':
+            case 'c': // C for Cut Clip
+            case 'C':
                 e.preventDefault();
-                stateManager.actions.toggleLoop();
+                if (stateManager.getState().ui.selectedClipId) {
+                    UI.Feedback.showToast(`Clip ${stateManager.getState().ui.selectedClipId} cut! (simulated)`, 'success');
+                    stateManager.actions.toggleEditbarTool('cut'); // Visual feedback
+                    setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                } else {
+                    UI.Feedback.showToast('Select a clip first to cut!', 'error');
+                }
                 break;
-            case 's': // S for Snap Toggle
-            case 'S':
+            case 'e': // E for Export Timeline
+            case 'E':
                 e.preventDefault();
-                stateManager.actions.toggleSnapping();
-                break;
-            case 'Z': // Shift + Z for Fit to View
-                if (e.shiftKey) {
-                    e.preventDefault();
-                    stateManager.actions.zoomTimeline('fit');
-                }
-                break;
-            case '+': // Alt + + for Zoom In
-                if (e.altKey) {
-                    e.preventDefault();
-                    stateManager.actions.zoomTimeline('in');
-                }
-                break;
-            case '-': // Alt + - for Zoom Out
-                if (e.altKey) {
-                    e.preventDefault();
-                    stateManager.actions.zoomTimeline('out');
-                }
-                break;
-            case 'c': // Alt + C for Color Adjust Panel
-                if (e.altKey) {
-                    e.preventDefault();
-                    const isColorOpen = stateManager.getState().ui.editbar.colorPanelOpen;
-                    stateManager.actions.setColorPanelOpen(!isColorOpen);
-                    if (!isColorOpen) stateManager.actions.setSpeedDropdownOpen(false); // Close other panels
-                }
-                break;
-            case 'S': // Alt + S for Speed Control Dropdown (using S for simplicity, could be another key)
-                if (e.altKey) {
-                    e.preventDefault();
-                    const isSpeedOpen = stateManager.getState().ui.editbar.speedDropdownOpen;
-                    stateManager.actions.setSpeedDropdownOpen(!isSpeedOpen);
-                    if (!isSpeedOpen) stateManager.actions.setColorPanelOpen(false); // Close other panels
-                }
+                stateManager.actions.exportTimeline();
                 break;
             case 'Delete':
             case 'Backspace':
                 // Allow delete if a clip is selected, but not if in input/textarea
                 if (stateManager.getState().ui.selectedClipId && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
-                    // Implement delete clip logic here:
-                    console.log('Delete selected clip:', stateManager.getState().ui.selectedClipId);
-                    UI.Feedback.showToast(`Clip ${stateManager.getState().ui.selectedClipId} deleted! (dummy)`, 'success');
-                    // For now, let's just deselect the clip
-                    stateManager.actions.setSelectedClip(null);
+                    e.preventDefault();
+                    stateManager.actions.deleteClip(stateManager.getState().ui.selectedClipId!);
+                    UI.Feedback.showToast('Clip deleted!', 'success');
                 }
                 break;
         }
@@ -2481,7 +2490,6 @@ const setupGenerativeSpaceEventHandlers = () => {
     });
 };
 
-// FIX: Added 'elements' as a parameter to setupGalleryInteractions
 const setupGalleryInteractions = (elements: ReturnType<typeof getUIElements>) => {
     const galleryContainer = document.querySelector('.gallery-grid');
     if (!galleryContainer) return;
@@ -2509,13 +2517,12 @@ const setupGalleryInteractions = (elements: ReturnType<typeof getUIElements>) =>
 
         if (asset) {
             if (target.dataset.action === 'view') {
-                // FIX: Passed 'elements' as the third argument
                 openLightbox(asset.thumbnail, asset.nodeType, elements);
             } else if (target.dataset.action === 'download') {
                 // Implement download logic for the asset
                 const link = document.createElement('a');
                 link.href = asset.thumbnail;
-                link.download = `letterblack_asset_${assetId}.${asset.nodeType.startsWith('veo') ? 'mp4' : (asset.nodeType === 'tts' ? 'wav' : 'png')}`;
+                link.download = `letterblack_asset_${assetId}.${asset.originalMimeType?.split('/')[1] || 'bin'}`;
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
@@ -2642,7 +2649,6 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
                         allProjectsData.activeProjectId = newState.id;
                         localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
                         stateManager.replaceState(newState);
-                        // FIX: Pass elements to renderContent
                         renderContent(mainContent, 'Generative Space', elements);
                         UI.Feedback.showToast('Project loaded successfully!', 'success');
 
@@ -2715,13 +2721,14 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
         const target = e.target as HTMLElement;
         const node = target.closest<HTMLElement>('.node');
         const assetThumbnail = target.closest<HTMLElement>('.asset-thumbnail');
+        const timelineClip = target.closest<HTMLElement>('.timeline-clip');
         const isCanvas = target.id === 'node-canvas' || target.id === 'canvas-viewport' || target.id === 'node-connections';
 
         if (node) {
             const nodeId = node.id;
             showContextMenu(e, `
                 <button role="menuitem" class="context-menu-item" data-action="rename" data-id="${nodeId}">Rename</button>
-                <button role="menuitem" class="context-menu-item" data-action="duplicate" data-id="${nodeId}">Duplicate</button>
+                <button role="menuitem" class="context-menu-item" data-action="duplicate-node" data-id="${nodeId}">Duplicate Node</button>
                 <div class="context-menu-separator" role="separator"></div>
                 <button role="menuitem" class="context-menu-item" data-action="delete" data-id="${nodeId}">Delete Node</button>
             `);
@@ -2736,13 +2743,24 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
 
             if (asset) {
                 showContextMenu(e, `
-                    <button role="menuitem" class="context-menu-item" data-action="send-to-timeline" data-asset-id="${assetId}" data-node-type="${nodeType}">Send to Timeline</button>
+                    <button role="menuitem" class="context-menu-item" data-action="send-to-timeline" data-asset-id="${assetId}" data-node-id="${nodeId}" data-node-type="${nodeType}">Send to Timeline</button>
                     <button role="menuitem" class="context-menu-item" data-action="send-to-gallery" data-asset-id="${assetId}" data-node-id="${nodeId}" data-node-type="${nodeType}">Send to Gallery</button>
                     <div class="context-menu-separator" role="separator"></div>
-                    <button role="menuitem" class="context-menu-item" data-action="download" data-asset-id="${assetId}" data-node-type="${nodeType}">Download</button>
+                    <button role="menuitem" class="context-menu-item" data-action="download-asset" data-asset-id="${assetId}" data-node-type="${nodeType}">Download Asset</button>
                 `);
             }
-        } else if (isCanvas) {
+        } else if (timelineClip) {
+            const clipId = timelineClip.id;
+            const assetId = timelineClip.dataset.assetId;
+            const nodeType = timelineClip.dataset.nodeType; // Original node type
+            showContextMenu(e, `
+                <button role="menuitem" class="context-menu-item" data-action="download-clip-asset" data-asset-id="${assetId}" data-node-type="${nodeType}">Download Asset</button>
+                <button role="menuitem" class="context-menu-item" data-action="duplicate-clip" data-id="${clipId}">Duplicate Clip</button>
+                <div class="context-menu-separator" role="separator"></div>
+                <button role="menuitem" class="context-menu-item" data-action="remove-clip" data-id="${clipId}">Remove from Timeline</button>
+            `);
+        }
+        else if (isCanvas) {
             const canvasEl = document.getElementById('node-canvas');
             if (!canvasEl) return;
             const worldX = (e.clientX - canvasEl.getBoundingClientRect().left - _viewportPanX) / _viewportScale;
@@ -2750,6 +2768,10 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
             showContextMenu(e, `
                      <button role="menuitem" class="context-menu-item" data-action="add-node-prompt" data-x="${worldX}" data-y="${worldY}">Add Prompt Node</button>
                      <button role="menuitem" class="context-menu-item" data-action="add-node-nanobanana" data-x="${worldX}" data-y="${worldY}">Add NanoBanana Node</button>
+                     <button role="menuitem" class="context-menu-item" data-action="add-node-tts" data-x="${worldX}" data-y="${worldY}">Add Gemini TTS Node</button>
+                     <button role="menuitem" class="context-menu-item" data-action="add-node-veo3" data-x="${worldX}" data-y="${worldY}">Add Veo Node</button>
+                     <button role="menuitem" class="context-menu-item" data-action="add-node-veo3_1" data-x="${worldX}" data-y="${worldY}">Add Veo Multi-Image Node</button>
+                     <button role="menuitem" class="context-menu-item" data-action="add-node-veo_extend" data-x="${worldX}" data-y="${worldY}">Add Veo Extend Node</button>
                      <div class="context-menu-separator" role="separator"></div>
                      <button role="menuitem" class="context-menu-item" data-action="reset-view">Reset View</button>
                 `);
@@ -2761,20 +2783,22 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
         if (target.classList.contains('context-menu-item')) {
             const action = target.dataset.action;
             const assetId = target.dataset.assetId;
-            const nodeId = target.dataset.nodeId;
+            const nodeId = target.dataset.nodeId; // Fix: Retrieve nodeId from target.dataset
             const nodeType = target.dataset.nodeType;
+            const clipId = target.dataset.id; // For clip actions
             const coordX = target.dataset.x ? Number(target.dataset.x) : 0;
             const coordY = target.dataset.y ? Number(target.dataset.y) : 0;
 
-            if (action === 'send-to-timeline' && assetId && nodeType) {
-                stateManager.actions.addClipToTimeline(assetId, nodeType);
+            // Fix: Pass nodeId to addClipToTimeline
+            if (action === 'send-to-timeline' && assetId && nodeId && nodeType) { 
+                stateManager.actions.addClipToTimeline(assetId, nodeId, nodeType);
             } else if (action === 'send-to-gallery' && assetId && nodeId && nodeType) {
                 const state = stateManager.getState();
                 const sourceNode = state.nodes.find(n => n.id === nodeId);
                 const asset = sourceNode?.assets.find(a => a.id === assetId);
                 if (asset) stateManager.actions.addAssetToGallery(asset);
                 else UI.Feedback.showToast("Asset not found in current node for gallery.", "error");
-            } else if (action === 'download' && assetId && nodeType) {
+            } else if (action === 'download-asset' && assetId && nodeType) {
                 const state = stateManager.getState();
                 let asset: GalleryAsset | undefined;
                 for (const node of state.nodes) {
@@ -2784,7 +2808,7 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
                 if (asset) {
                     const link = document.createElement('a');
                     link.href = asset.thumbnail;
-                    link.download = `letterblack_asset_${assetId}.${nodeType.startsWith('veo') ? 'mp4' : (nodeType === 'tts' ? 'wav' : 'png')}`;
+                    link.download = `letterblack_asset_${assetId}.${asset.originalMimeType?.split('/')[1] || 'bin'}`;
                     document.body.appendChild(link);
                     link.click();
                     document.body.removeChild(link);
@@ -2792,6 +2816,30 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
                 } else {
                     UI.Feedback.showToast("Asset not found for download.", "error");
                 }
+            } else if (action === 'download-clip-asset' && assetId && nodeType) {
+                 // Logic for downloading asset from a timeline clip
+                 const state = stateManager.getState();
+                 let asset: GalleryAsset | undefined;
+                 for (const node of state.nodes) {
+                     asset = node.assets.find(a => a.id === assetId);
+                     if (asset) break;
+                 }
+                 if (asset) {
+                     const link = document.createElement('a');
+                     link.href = asset.thumbnail;
+                     link.download = `letterblack_clip_asset_${assetId}.${asset.originalMimeType?.split('/')[1] || 'bin'}`;
+                     document.body.appendChild(link);
+                     link.click();
+                     document.body.removeChild(link);
+                     UI.Feedback.showToast(`Downloading clip asset!`);
+                 } else {
+                     UI.Feedback.showToast("Asset not found for download.", "error");
+                 }
+            } else if (action === 'remove-clip' && clipId) {
+                stateManager.actions.deleteClip(clipId);
+                UI.Feedback.showToast('Clip removed from timeline!', 'success');
+            } else if (action === 'duplicate-clip' && clipId) {
+                stateManager.actions.duplicateClip(clipId);
             } else if (action === 'delete' && nodeId) {
                 stateManager.actions.setSelectedNodes([nodeId]); // Select node before deleting
                 stateManager.actions.deleteSelectedNodes();
@@ -2799,6 +2847,14 @@ const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => 
                 stateManager.actions.addNode('prompt', coordY, coordX);
             } else if (action === 'add-node-nanobanana') {
                 stateManager.actions.addNode('nanobanana', coordY, coordX);
+            } else if (action === 'add-node-tts') {
+                stateManager.actions.addNode('tts', coordY, coordX);
+            } else if (action === 'add-node-veo3') {
+                stateManager.actions.addNode('veo3', coordY, coordX);
+            } else if (action === 'add-node-veo3_1') {
+                stateManager.actions.addNode('veo3_1', coordY, coordX);
+            } else if (action === 'add-node-veo_extend') {
+                stateManager.actions.addNode('veo_extend', coordY, coordX);
             } else if (action === 'reset-view') {
                 document.getElementById('zoom-reset-btn')?.click();
             }
