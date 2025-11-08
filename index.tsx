@@ -50,6 +50,19 @@ interface UIState {
     timeline: {
         currentTime: number; // in pixels
     };
+    editbar: { // New: Edit Bar UI State
+        // FIX: Standardized activeTool types to camelCase and included all possible data-tool values from HTML
+        activeTool: 'cut' | 'trimStart' | 'trimEnd' | 'speed' | 'color' | 'crossfade' | 'timeRemap' | 'stepBack' | 'stepForward' |
+                    'playPause' | 'loopToggle' | 'duplicate' | 'delete' | 'linkUnlink' |
+                    'zoomIn' | 'zoomOut' | 'fitToView' | 'trackHeight' | 'snapToggle' | null;
+        snappingEnabled: boolean;
+        loopEnabled: boolean;
+        trackHeightMode: 'compact' | 'expanded';
+        playbackState: 'playing' | 'paused';
+        speedDropdownOpen: boolean;
+        colorPanelOpen: boolean;
+        zoomLevel: number; // 1 = 100%, 0.5 = 50%, etc.
+    };
 }
 
 interface ProjectState {
@@ -87,12 +100,16 @@ const modelRegistry: Record<string, { name: string, type: string, generative: bo
     veo3_1: { name: 'Veo3.1', type: 'Multi-Modal Video Gen', generative: true },
     veo_extend: { name: 'Veo Extend', type: 'Video Extension', generative: true },
     output: { name: 'Output', type: 'Final Asset', generative: false },
+    dummy: { name: 'Dummy Space', type: 'Utility', generative: false }, // For the dummy node
+    empty: { name: 'Empty Node', type: 'Generic', generative: false }, // For the empty node
 };
 
 const LOCAL_STORAGE_PROJECTS_KEY = 'letterblack-projects';
 const LOCAL_STORAGE_GALLERY_KEY = 'gallery';
 const LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 const LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY = 'properties-sidebar-collapsed';
+
+const MAX_OUTGOING_CONNECTIONS_PER_NODE_OUTPUT = 3; // New constant for wiring limits (increased to 3)
 
 // ─── UI Feedback Utilities ───
 const UI = {
@@ -578,26 +595,32 @@ const getDefaultProjectState = (): ProjectState => ({
     name: 'Untitled Project',
     lastOpened: Date.now(),
     nodes: [
-        { id: 'node-prompt-1', type: 'prompt', label: 'Prompt', top: 180, left: 10, inputs: [], outputs: ['node-nanobanana-1'], data: { text: 'A neon hologram of a cat driving...' }, assets: [] },
-        { id: 'node-nanobanana-1', type: 'nanobanana', label: 'Image Generation', top: 105, left: 335, inputs: ['node-prompt-1'], outputs: ['node-veo3-1'], data: {}, assets: [] },
-        { id: 'node-veo3-1', type: 'veo3', label: 'Video Generation', top: 255, left: 685, inputs: ['node-nanobanana-1'], outputs: ['node-output-1'], data: {}, assets: [] },
-        { id: 'node-output-1', type: 'output', label: 'Final Asset', top: 180, left: 1035, inputs: ['node-veo3-1'], outputs: [], data: {}, assets: [] },
+        // Keep only one functional node (prompt) and add dummy/empty for simplicity
+        { id: 'node-prompt-1', type: 'prompt', label: 'My Prompt', top: 180, left: 100, inputs: [], outputs: [], data: { text: 'A futuristic city skyline at sunset with flying cars.' }, assets: [] },
+        { id: 'node-dummy-1', type: 'dummy', label: 'Dummy Space', top: 300, left: 400, inputs: [], outputs: [], data: {}, assets: [] },
+        { id: 'node-empty-1', type: 'empty', label: 'Empty Node', top: 100, left: 500, inputs: [], outputs: [], data: {}, assets: [] },
     ],
-    connections: [
-        { id: 'conn-1', from: 'node-prompt-1', to: 'node-nanobanana-1' },
-        { id: 'conn-2', from: 'node-nanobanana-1', to: 'node-veo3-1' },
-        { id: 'conn-3', from: 'node-veo3-1', to: 'node-output-1' },
-    ],
+    connections: [], // No default connections
     timeline: {
         tracks: [{ id: 'V1', clips: [] }]
     },
     ui: {
-        selectedNodeIds: [],
+        selectedNodeIds: [], // Start with no selected nodes
         selectedClipId: null,
         isTimelineActive: false,
         sidebarOpen: !(localStorage.getItem(LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY) === 'true'),
         propertiesSidebarOpen: !(localStorage.getItem(LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY) === 'true'),
-        timeline: { currentTime: 50 }
+        timeline: { currentTime: 50 },
+        editbar: { // Initialize editbar state
+            activeTool: null,
+            snappingEnabled: true,
+            loopEnabled: false,
+            trackHeightMode: 'compact',
+            playbackState: 'paused',
+            speedDropdownOpen: false,
+            colorPanelOpen: false,
+            zoomLevel: 1 // Default zoom
+        }
     }
 });
 
@@ -630,6 +653,8 @@ const loadInitialState = () => {
             ...activeProject.ui,
             sidebarOpen: !isSidebarCollapsed,
             propertiesSidebarOpen: !isPropertiesSidebarCollapsed,
+            // Ensure editbar state is present if not loaded from old project save
+            editbar: activeProject.ui.editbar || getDefaultProjectState().ui.editbar
         }
     };
 };
@@ -716,7 +741,17 @@ const stateManager = {
             // Prevent self-connections and duplicate connections
             if (fromNodeId === toNodeId) return;
             const exists = projectState.connections.some(c => c.from === fromNodeId && c.to === toNodeId);
-            if (exists) return;
+            if (exists) {
+                UI.Feedback.showToast('Connection already exists!', 'error');
+                return;
+            }
+
+            // Check wiring limit for the output port
+            const outgoingConnections = projectState.connections.filter(c => c.from === fromNodeId).length;
+            if (outgoingConnections >= MAX_OUTGOING_CONNECTIONS_PER_NODE_OUTPUT) {
+                UI.Feedback.showToast(`Output port limit reached (${MAX_OUTGOING_CONNECTIONS_PER_NODE_OUTPUT} connections)!`, 'error');
+                return;
+            }
 
             const newConnection: ConnectionState = {
                 id: `conn-${Date.now()}`,
@@ -816,6 +851,87 @@ const stateManager = {
         setPropertiesSidebarOpen: (isOpen: boolean) => {
             stateManager.setState(prevState => ({ ui: { ...prevState.ui, propertiesSidebarOpen: isOpen } }));
             localStorage.setItem(LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY, String(!isOpen));
+        },
+        // --- Edit Bar Actions ---
+        toggleEditbarTool: (toolName: UIState['editbar']['activeTool']) => {
+            stateManager.setState(prevState => {
+                const currentTool = prevState.ui.editbar.activeTool;
+                let newTool: UIState['editbar']['activeTool'] = null;
+
+                // Toggle logic: if clicking active tool, deactivate it. Else, activate new tool.
+                if (currentTool !== toolName) {
+                    newTool = toolName;
+                }
+
+                // Close dropdowns if switching tools or deactivating current
+                let speedDropdownOpen = prevState.ui.editbar.speedDropdownOpen;
+                let colorPanelOpen = prevState.ui.editbar.colorPanelOpen;
+                if (toolName !== 'speed' && speedDropdownOpen) speedDropdownOpen = false;
+                if (toolName !== 'color' && colorPanelOpen) colorPanelOpen = false;
+
+                return {
+                    ui: {
+                        ...prevState.ui,
+                        editbar: {
+                            ...prevState.ui.editbar,
+                            activeTool: newTool,
+                            speedDropdownOpen,
+                            colorPanelOpen,
+                        }
+                    }
+                };
+            });
+        },
+        toggleSnapping: () => {
+            stateManager.setState(prevState => ({
+                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, snappingEnabled: !prevState.ui.editbar.snappingEnabled } }
+            }));
+        },
+        toggleLoop: () => {
+            stateManager.setState(prevState => ({
+                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, loopEnabled: !prevState.ui.editbar.loopEnabled } }
+            }));
+        },
+        setPlaybackState: (state: UIState['editbar']['playbackState']) => {
+            stateManager.setState(prevState => ({
+                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, playbackState: state } }
+            }));
+        },
+        stepPlayhead: (direction: 'back' | 'forward', step: number = 10) => { // Step in pixels
+            stateManager.setState(prevState => {
+                const currentPos = prevState.ui.timeline.currentTime;
+                const newPos = direction === 'forward' ? currentPos + step : currentPos - step;
+                return {
+                    ui: { ...prevState.ui, timeline: { ...prevState.ui.timeline, currentTime: Math.max(0, newPos) } }
+                };
+            });
+        },
+        toggleTrackHeightMode: () => {
+            stateManager.setState(prevState => ({
+                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, trackHeightMode: prevState.ui.editbar.trackHeightMode === 'compact' ? 'expanded' : 'compact' } }
+            }));
+        },
+        setSpeedDropdownOpen: (isOpen: boolean) => {
+            stateManager.setState(prevState => ({
+                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, speedDropdownOpen: isOpen, activeTool: isOpen ? 'speed' : null } }
+            }));
+        },
+        setColorPanelOpen: (isOpen: boolean) => {
+            stateManager.setState(prevState => ({
+                ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, colorPanelOpen: isOpen, activeTool: isOpen ? 'color' : null } }
+            }));
+        },
+        zoomTimeline: (type: 'in' | 'out' | 'fit') => {
+            stateManager.setState(prevState => {
+                let newZoom = prevState.ui.editbar.zoomLevel;
+                if (type === 'in') newZoom = Math.min(4, newZoom * 1.2);
+                else if (type === 'out') newZoom = Math.max(0.25, newZoom / 1.2);
+                else if (type === 'fit') newZoom = 1; // Reset to 1 for now
+
+                return {
+                    ui: { ...prevState.ui, editbar: { ...prevState.ui.editbar, zoomLevel: newZoom } }
+                };
+            });
         }
     }
 };
@@ -968,7 +1084,9 @@ const updatePropertiesPanel = (selectedNodes: NodeState[], allConnections: Conne
 const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
     const viewport = document.getElementById('canvas-viewport');
     const connectionsEl = document.getElementById('node-connections');
-    if (!viewport || !connectionsEl) return;
+    const timelinePanel = document.getElementById('timeline-panel');
+    const timelineEditbar = document.getElementById('timeline-editbar');
+    if (!viewport || !connectionsEl || !timelinePanel || !timelineEditbar) return;
 
     const existingNodeIds = Array.from(viewport.querySelectorAll<HTMLElement>('.node')).map(n => n.id);
     const stateNodeIds = state.nodes.map(n => n.id);
@@ -1000,7 +1118,7 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
                 <div class="node-header"><span>${node.label}</span></div>
                 <div class="node-content">${node.data.text || ''}</div>
                 ${node.type !== 'output' ? '<div class="node-connector output"></div>' : ''}
-                ${node.type !== 'prompt' ? '<div class="node-connector input"></div>' : ''}
+                ${node.type !== 'prompt' && node.type !== 'dummy' && node.type !== 'empty' ? '<div class="node-connector input"></div>' : ''}
             `;
         nodeEl.classList.toggle('selected', state.ui.selectedNodeIds.includes(node.id));
     });
@@ -1028,6 +1146,14 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
     if (playhead) playhead.style.left = `${state.ui.timeline.currentTime}px`;
 
     // Update timeline tracks and clips
+    const timelineZoomFactor = state.ui.editbar.zoomLevel;
+    const timelineTracksContainer = document.querySelector<HTMLElement>('.timeline-tracks-container');
+    const timelineRuler = document.querySelector<HTMLElement>('.timeline-ruler');
+    
+    if (timelineTracksContainer) timelineTracksContainer.style.transform = `scaleX(${timelineZoomFactor})`;
+    if (timelineRuler) timelineRuler.style.transform = `scaleX(${timelineZoomFactor})`;
+
+
     state.timeline.tracks.forEach(trackData => {
         const trackEl = document.getElementById(`timeline-track-${trackData.id}`);
         if (!trackEl) return;
@@ -1054,6 +1180,60 @@ const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
             trackEl.appendChild(clipEl);
         });
     });
+
+    // --- Update Edit Bar UI States ---
+    const editbarState = state.ui.editbar;
+    const selectedClipId = state.ui.selectedClipId;
+
+    // Playback controls
+    const playPauseBtn = document.getElementById('editbar-play-pause');
+    if (playPauseBtn) {
+        playPauseBtn.classList.toggle('active', editbarState.playbackState === 'playing');
+        playPauseBtn.setAttribute('aria-pressed', String(editbarState.playbackState === 'playing'));
+        playPauseBtn.innerHTML = editbarState.playbackState === 'playing' ? '❚❚' : '▶';
+    }
+    const loopBtn = document.getElementById('editbar-loop-toggle');
+    if (loopBtn) {
+        loopBtn.classList.toggle('active', editbarState.loopEnabled);
+        loopBtn.setAttribute('aria-pressed', String(editbarState.loopEnabled));
+    }
+
+    // Editing tools (disabled if no clip selected)
+    document.querySelectorAll('.editing-tools .editbar-btn, .transitions-tools .editbar-btn').forEach(btn => {
+        if (selectedClipId === null) {
+            btn.classList.add('disabled');
+            btn.setAttribute('aria-disabled', 'true');
+        } else {
+            btn.classList.remove('disabled');
+            btn.removeAttribute('aria-disabled');
+        }
+    });
+
+    // Active tool highlighting
+    document.querySelectorAll('.tool-group .editbar-btn').forEach(btn => {
+        const toolName = (btn as HTMLElement).dataset.tool; // FIX: Explicitly cast to HTMLElement to ensure dataset is available
+        btn.classList.toggle('active', editbarState.activeTool === toolName);
+    });
+
+    // Snapping toggle
+    const snapBtn = document.getElementById('editbar-snap-toggle');
+    if (snapBtn) {
+        snapBtn.classList.toggle('active', editbarState.snappingEnabled);
+        snapBtn.setAttribute('aria-pressed', String(editbarState.snappingEnabled));
+    }
+
+    // Track height toggle
+    const trackHeightBtn = document.getElementById('editbar-track-height-toggle');
+    if (trackHeightBtn) {
+        trackHeightBtn.classList.toggle('active', editbarState.trackHeightMode === 'expanded');
+        trackHeightBtn.setAttribute('aria-pressed', String(editbarState.trackHeightMode === 'expanded'));
+    }
+
+    // Speed Dropdown & Color Panel visibility
+    const speedDropdown = document.getElementById('speed-control-dropdown');
+    const colorPanel = document.getElementById('color-adjust-panel');
+    if (speedDropdown) speedDropdown.classList.toggle('hidden', !editbarState.speedDropdownOpen);
+    if (colorPanel) colorPanel.classList.toggle('hidden', !editbarState.colorPanelOpen);
 };
 
 const renderAppFromState = (state: ProjectState) => {
@@ -1061,6 +1241,8 @@ const renderAppFromState = (state: ProjectState) => {
     const projectTitle = document.getElementById('project-title');
     const mainSidebar = document.getElementById('main-sidebar');
     const propertiesSidebar = document.getElementById('properties-sidebar');
+    const timelinePanel = document.getElementById('timeline-panel');
+    const timelineResizer = document.getElementById('timeline-resizer');
 
     if (generativeSpaceContainer) {
         generativeSpaceContainer.classList.toggle('timeline-active', state.ui.isTimelineActive);
@@ -1070,6 +1252,18 @@ const renderAppFromState = (state: ProjectState) => {
     // Update sidebar collapsed state
     if (mainSidebar) mainSidebar.classList.toggle('collapsed', !state.ui.sidebarOpen);
     if (propertiesSidebar) propertiesSidebar.classList.toggle('collapsed', !state.ui.propertiesSidebarOpen);
+
+    // Update timeline panel height based on trackHeightMode
+    if (timelinePanel) {
+        if (state.ui.editbar.trackHeightMode === 'expanded') {
+            timelinePanel.style.height = '400px'; // Example expanded height
+            if (timelineResizer) timelineResizer.style.bottom = '400px';
+        } else {
+            timelinePanel.style.height = '250px'; // Default compact height
+            if (timelineResizer) timelineResizer.style.bottom = '250px';
+        }
+    }
+
 
     // Re-render Generative Space specific elements if it's the active view
     const mainLayout = document.querySelector<HTMLElement>('.main-layout');
@@ -1195,7 +1389,52 @@ const renderGenerativeSpace = (mainContent: HTMLElement) => {
                 </div>
                 <div id="timeline-resizer"></div>
                 <div id="timeline-panel">
-                    <div class="timeline-toolbar"><button>Cut</button><button>Crossfade</button><button>Time Remap</button><button>Speed</button><button>Color</button></div>
+                    <div class="timeline-editbar" id="timeline-editbar">
+                      <div class="tool-group playback-controls">
+                        <button class="editbar-btn" id="editbar-play-pause" data-tool="playPause" aria-label="Play / Pause" title="Play / Pause (Space)">▶</button>
+                        <button class="editbar-btn" id="editbar-step-back" data-tool="stepBack" aria-label="Step Back" title="Step Back (Left Arrow)">⏮</button>
+                        <button class="editbar-btn" id="editbar-step-forward" data-tool="stepForward" aria-label="Step Forward" title="Step Forward (Right Arrow)">⏭</button>
+                        <button class="editbar-btn" id="editbar-loop-toggle" data-tool="loopToggle" aria-label="Loop Playback" title="Loop Playback (L)">🔁</button>
+                      </div>
+                      <div class="tool-group editing-tools">
+                        <button class="editbar-btn" id="editbar-cut" data-tool="cut" aria-label="Cut Clip" title="Cut Clip (C)">✂</button>
+                        <button class="editbar-btn" id="editbar-duplicate" data-tool="duplicate" aria-label="Duplicate Clip" title="Duplicate Clip (D)">🔁</button>
+                        <button class="editbar-btn" id="editbar-delete" data-tool="delete" aria-label="Delete Clip" title="Delete Clip (Delete)">🧹</button>
+                        <button class="editbar-btn" id="editbar-trim-start" data-tool="trimStart" aria-label="Trim Clip Start" title="Trim Clip Start">📐</button>
+                        <button class="editbar-btn" id="editbar-trim-end" data-tool="trimEnd" aria-label="Trim Clip End" title="Trim Clip End">📏</button>
+                        <button class="editbar-btn" id="editbar-link-unlink" data-tool="linkUnlink" aria-label="Link / Unlink" title="Link / Unlink">⛓</button>
+                      </div>
+                      <div class="tool-group transitions-tools">
+                        <button class="editbar-btn" id="editbar-crossfade" data-tool="crossfade" aria-label="Apply Crossfade" title="Apply Crossfade">⧉</button>
+                        <button class="editbar-btn" id="editbar-time-remap" data-tool="timeRemap" aria-label="Time Remap" title="Time Remap">🕒</button>
+                        <div class="editbar-dropdown-wrapper">
+                            <button class="editbar-btn" id="editbar-speed-control" data-tool="speed" aria-label="Speed Control" title="Speed Control (Alt + S)">🐢/🚀</button>
+                            <div class="editbar-dropdown hidden" id="speed-control-dropdown">
+                                <button data-speed="0.25x">0.25×</button>
+                                <button data-speed="0.5x">0.5×</button>
+                                <button data-speed="1x">1×</button>
+                                <button data-speed="2x">2×</button>
+                                <button data-speed="4x">4×</button>
+                            </div>
+                        </div>
+                        <div class="editbar-panel-wrapper">
+                            <button class="editbar-btn" id="editbar-color-adjust" data-tool="color" aria-label="Color Adjust" title="Color Adjust (Alt + C)">🎨</button>
+                            <div class="editbar-panel hidden" id="color-adjust-panel">
+                                <p>Color Adjustment Controls</p>
+                                <!-- Example controls -->
+                                <label>Exposure: <input type="range" min="-10" max="10" value="0"></label>
+                                <label>Contrast: <input type="range" min="0" max="2" value="1" step="0.1"></label>
+                            </div>
+                        </div>
+                      </div>
+                      <div class="tool-group view-controls">
+                        <button class="editbar-btn" id="editbar-zoom-in" data-tool="zoomIn" aria-label="Zoom In Timeline" title="Zoom In Timeline (Alt + +)">🔎</button>
+                        <button class="editbar-btn" id="editbar-zoom-out" data-tool="zoomOut" aria-label="Zoom Out Timeline" title="Zoom Out Timeline (Alt + -)">🔍</button>
+                        <button class="editbar-btn" id="editbar-fit-to-view" data-tool="fitToView" aria-label="Fit Timeline to View" title="Fit Timeline to View (Shift + Z)">📏</button>
+                        <button class="editbar-btn" id="editbar-track-height-toggle" data-tool="trackHeight" aria-label="Toggle Track Height" title="Toggle Track Height">🎚</button>
+                        <button class="editbar-btn" id="editbar-snap-toggle" data-tool="snapToggle" aria-label="Toggle Snapping" title="Toggle Snapping (S)">🧭</button>
+                      </div>
+                    </div>
                     <div class="timeline-content">
                         <div class="timeline-preview"><div class="preview-placeholder">Preview</div></div>
                         <div class="timeline-tracks-container">
@@ -1671,8 +1910,9 @@ const setupGenerativeSpaceEventHandlers = () => {
     const timelinePanel = document.getElementById('timeline-panel');
     const toggleTimelineBtn = document.getElementById('toggle-timeline-btn');
     const projectTitleEl = document.getElementById('project-title');
+    const timelineEditbar = document.getElementById('timeline-editbar');
 
-    if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn || !projectTitleEl || !promptInput) return;
+    if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn || !projectTitleEl || !promptInput || !timelineEditbar) return;
 
     toggleTimelineBtn.addEventListener('click', () => {
         stateManager.actions.toggleTimeline();
@@ -1806,7 +2046,6 @@ const setupGenerativeSpaceEventHandlers = () => {
                 const finalTopScaled = activeNodeEl.offsetTop;
 
                 // Convert scaled positions back to unscaled canvas coordinates for state update
-                // FIX: Added activeNodeId as the first argument, which was missing.
                 stateManager.actions.updateNodePosition(
                     activeNodeId,
                     finalTopScaled / _viewportScale,
@@ -2013,6 +2252,185 @@ const setupGenerativeSpaceEventHandlers = () => {
         });
     };
     setupTimelineInteraction();
+
+    // --- Edit Bar Interactions ---
+    timelineEditbar.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement;
+        const button = target.closest<HTMLButtonElement>('.editbar-btn');
+        const speedOption = target.closest<HTMLButtonElement>('#speed-control-dropdown button');
+        const colorAdjustBtn = document.getElementById('editbar-color-adjust');
+
+        if (button) {
+            // FIX: Ensure toolName is correctly cast to the wider union type
+            const toolName = (button.dataset.tool || null) as UIState['editbar']['activeTool'];
+            if (!toolName) return;
+
+            // Handle disabled buttons first
+            if (button.classList.contains('disabled')) {
+                UI.Feedback.showToast('Select a clip first!', 'error');
+                return;
+            }
+
+            switch (toolName) {
+                // FIX: Update case names to match camelCase types in UIState
+                case 'playPause':
+                    const currentState = stateManager.getState().ui.editbar.playbackState;
+                    stateManager.actions.setPlaybackState(currentState === 'playing' ? 'paused' : 'playing');
+                    break;
+                // FIX: Update case names to match camelCase types in UIState and pass correct type to toggleEditbarTool
+                case 'stepBack':
+                    stateManager.actions.stepPlayhead('back', 10); // 10px step for now
+                    stateManager.actions.toggleEditbarTool('stepBack'); // Activate visually for a moment
+                    setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                    break;
+                // FIX: Update case names to match camelCase types in UIState and pass correct type to toggleEditbarTool
+                case 'stepForward':
+                    stateManager.actions.stepPlayhead('forward', 10); // 10px step for now
+                    stateManager.actions.toggleEditbarTool('stepForward'); // Activate visually for a moment
+                    setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                    break;
+                // FIX: Update case names to match camelCase types in UIState
+                case 'loopToggle':
+                    stateManager.actions.toggleLoop();
+                    break;
+                // FIX: Update case names to match camelCase types in UIState
+                case 'snapToggle':
+                    stateManager.actions.toggleSnapping();
+                    break;
+                // FIX: Update case names to match camelCase types in UIState
+                case 'trackHeight':
+                    stateManager.actions.toggleTrackHeightMode();
+                    break;
+                case 'speed':
+                    const isSpeedOpen = stateManager.getState().ui.editbar.speedDropdownOpen;
+                    stateManager.actions.setSpeedDropdownOpen(!isSpeedOpen);
+                    // Ensure color panel is closed if speed opens
+                    if (!isSpeedOpen) stateManager.actions.setColorPanelOpen(false);
+                    break;
+                case 'color':
+                    const isColorOpen = stateManager.getState().ui.editbar.colorPanelOpen;
+                    stateManager.actions.setColorPanelOpen(!isColorOpen);
+                    // Ensure speed dropdown is closed if color opens
+                    if (!isColorOpen) stateManager.actions.setSpeedDropdownOpen(false);
+                    break;
+                // FIX: Update case names to match camelCase types in UIState
+                case 'zoomIn':
+                    stateManager.actions.zoomTimeline('in');
+                    break;
+                // FIX: Update case names to match camelCase types in UIState
+                case 'zoomOut':
+                    stateManager.actions.zoomTimeline('out');
+                    break;
+                // FIX: Update case names to match camelCase types in UIState
+                case 'fitToView':
+                    stateManager.actions.zoomTimeline('fit');
+                    break;
+                // Default toggle for simple active states (now explicitly listing all direct toggle tools)
+                case 'cut':
+                case 'duplicate':
+                case 'delete':
+                case 'trimStart':
+                case 'trimEnd':
+                case 'linkUnlink':
+                case 'crossfade':
+                case 'timeRemap':
+                    stateManager.actions.toggleEditbarTool(toolName);
+                    break;
+            }
+        } else if (speedOption) {
+            console.log('Set speed to:', speedOption.dataset.speed);
+            UI.Feedback.showToast(`Speed set to ${speedOption.dataset.speed}`);
+            stateManager.actions.setSpeedDropdownOpen(false); // Close dropdown after selection
+        } else if (!target.closest('#color-adjust-panel') && colorAdjustBtn && stateManager.getState().ui.editbar.colorPanelOpen) {
+             // Close color panel if clicking outside it and it's open
+            stateManager.actions.setColorPanelOpen(false);
+        }
+    });
+
+    // Keyboard Shortcuts for Edit Bar
+    document.addEventListener('keydown', (e) => {
+        // Only trigger shortcuts if timeline is active and not typing in an input
+        const state = stateManager.getState();
+        if (!state.ui.isTimelineActive || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+            return;
+        }
+
+        switch (e.key) {
+            case ' ': // Space for Play/Pause
+                e.preventDefault();
+                const currentState = stateManager.getState().ui.editbar.playbackState;
+                stateManager.actions.setPlaybackState(currentState === 'playing' ? 'paused' : 'playing');
+                break;
+            case 'ArrowLeft': // Step Back
+                e.preventDefault();
+                stateManager.actions.stepPlayhead('back', 10);
+                stateManager.actions.toggleEditbarTool('stepBack'); // Use correct type
+                setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                break;
+            case 'ArrowRight': // Step Forward
+                e.preventDefault();
+                stateManager.actions.stepPlayhead('forward', 10);
+                stateManager.actions.toggleEditbarTool('stepForward'); // Use correct type
+                setTimeout(() => stateManager.actions.toggleEditbarTool(null), 100);
+                break;
+            case 'l': // L for Loop Toggle
+            case 'L':
+                e.preventDefault();
+                stateManager.actions.toggleLoop();
+                break;
+            case 's': // S for Snap Toggle
+            case 'S':
+                e.preventDefault();
+                stateManager.actions.toggleSnapping();
+                break;
+            case 'Z': // Shift + Z for Fit to View
+                if (e.shiftKey) {
+                    e.preventDefault();
+                    stateManager.actions.zoomTimeline('fit');
+                }
+                break;
+            case '+': // Alt + + for Zoom In
+                if (e.altKey) {
+                    e.preventDefault();
+                    stateManager.actions.zoomTimeline('in');
+                }
+                break;
+            case '-': // Alt + - for Zoom Out
+                if (e.altKey) {
+                    e.preventDefault();
+                    stateManager.actions.zoomTimeline('out');
+                }
+                break;
+            case 'c': // Alt + C for Color Adjust Panel
+                if (e.altKey) {
+                    e.preventDefault();
+                    const isColorOpen = stateManager.getState().ui.editbar.colorPanelOpen;
+                    stateManager.actions.setColorPanelOpen(!isColorOpen);
+                    if (!isColorOpen) stateManager.actions.setSpeedDropdownOpen(false); // Close other panels
+                }
+                break;
+            case 'S': // Alt + S for Speed Control Dropdown (using S for simplicity, could be another key)
+                if (e.altKey) {
+                    e.preventDefault();
+                    const isSpeedOpen = stateManager.getState().ui.editbar.speedDropdownOpen;
+                    stateManager.actions.setSpeedDropdownOpen(!isSpeedOpen);
+                    if (!isSpeedOpen) stateManager.actions.setColorPanelOpen(false); // Close other panels
+                }
+                break;
+            case 'Delete':
+            case 'Backspace':
+                // Allow delete if a clip is selected, but not if in input/textarea
+                if (stateManager.getState().ui.selectedClipId && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+                    // Implement delete clip logic here:
+                    console.log('Delete selected clip:', stateManager.getState().ui.selectedClipId);
+                    UI.Feedback.showToast(`Clip ${stateManager.getState().ui.selectedClipId} deleted! (dummy)`, 'success');
+                    // For now, let's just deselect the clip
+                    stateManager.actions.setSelectedClip(null);
+                }
+                break;
+        }
+    });
+
 
     // --- Project Title Rename ---
     projectTitleEl.addEventListener('click', () => {
