@@ -78,6 +78,7 @@ interface GalleryAsset {
 const modelRegistry: Record<string, { name: string, type: string, generative: boolean }> = {
     prompt: { name: 'Prompt', type: 'Input', generative: false },
     nanobanana: { name: 'NanoBanana', type: 'Image Gen', generative: true },
+    tts: { name: 'Gemini TTS', type: 'Audio Gen', generative: true },
     veo3: { name: 'Veo3', type: 'Video Gen', generative: true },
     veo3_1: { name: 'Veo3.1', type: 'Multi-Modal Video Gen', generative: true },
     veo_extend: { name: 'Veo Extend', type: 'Video Extension', generative: true },
@@ -108,6 +109,60 @@ const showToast = (message: string, type: 'success' | 'error' = 'success') => {
         }, 300);
     }, 4000);
 };
+
+// --- Audio Helper Functions ---
+function decode(base64: string): Uint8Array {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function writeString(view: DataView, offset: number, string: string) {
+    for (let i = 0; i < string.length; i++) {
+        view.setUint8(offset + i, string.charCodeAt(i));
+    }
+}
+
+function createWavBlob(pcmData: Uint8Array): Blob {
+    const sampleRate = 24000;
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const dataSize = pcmData.length;
+    const blockAlign = (numChannels * bitsPerSample) / 8;
+    const byteRate = sampleRate * blockAlign;
+
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
+
+    // RIFF chunk descriptor
+    writeString(view, 0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeString(view, 8, 'WAVE');
+
+    // "fmt " sub-chunk
+    writeString(view, 12, 'fmt ');
+    view.setUint32(16, 16, true); // Subchunk1Size
+    view.setUint16(20, 1, true); // AudioFormat (PCM=1)
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, byteRate, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, bitsPerSample, true);
+
+    // "data" sub-chunk
+    writeString(view, 36, 'data');
+    view.setUint32(40, dataSize, true);
+
+    // Write PCM data
+    new Uint8Array(buffer, 44).set(pcmData);
+
+    return new Blob([view], { type: 'audio/wav' });
+}
+
 
 const runModel = async (node: NodeState, allNodes: NodeState[], allConnections: ConnectionState[]): Promise<GalleryAsset> => {
     // Create a new client for each request to ensure the latest API key is used
@@ -147,6 +202,45 @@ const runModel = async (node: NodeState, allNodes: NodeState[], allConnections: 
             throw new Error("Failed to generate image from the model.");
         }
 
+    } else if (node.type === 'tts') {
+        const inputConnection = allConnections.find(c => c.to === node.id);
+        if (!inputConnection) throw new Error("TTS node has no input connection.");
+        const promptNode = allNodes.find(n => n.id === inputConnection.from && n.type === 'prompt');
+        if (!promptNode || !promptNode.data.text) throw new Error("Input connection is not a valid Prompt node.");
+        const promptText = promptNode.data.text;
+
+        try {
+            const response = await ai.models.generateContent({
+                model: "gemini-2.5-flash-preview-tts",
+                contents: [{ parts: [{ text: promptText }] }],
+                config: {
+                    responseModalities: [Modality.AUDIO],
+                    speechConfig: {
+                        voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+                    },
+                },
+            });
+
+            const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+            if (base64Audio) {
+                const pcmData = decode(base64Audio);
+                const wavBlob = createWavBlob(pcmData);
+                const audioUrl = URL.createObjectURL(wavBlob);
+                
+                return {
+                    id: `asset-${Date.now()}`,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                    thumbnail: audioUrl,
+                    meta: { type: 'Audio' }
+                };
+            }
+            throw new Error("No audio data returned from API.");
+
+        } catch (e) {
+             console.error("Gemini TTS API call failed:", e);
+            throw new Error("Failed to generate audio from the model.");
+        }
     } else if (node.type === 'veo3') {
         const inputConnection = allConnections.find(c => c.to === node.id);
         if (!inputConnection) throw new Error("Veo node has no input connection.");
@@ -632,6 +726,7 @@ function main() {
     const lightboxOverlay = document.getElementById('lightbox-overlay');
     const lightboxImage = document.getElementById('lightbox-image') as HTMLImageElement;
     const lightboxVideo = document.getElementById('lightbox-video') as HTMLVideoElement;
+    const lightboxAudio = document.getElementById('lightbox-audio') as HTMLAudioElement;
     const lightboxClose = document.getElementById('lightbox-close');
     const contextMenu = document.getElementById('custom-context-menu');
     
@@ -640,7 +735,7 @@ function main() {
     const loadProjectInput = document.getElementById('load-project-input') as HTMLInputElement;
 
 
-    if (!mainContent || !sidebar || !collapseBtn || !mainLayout || !propertiesSidebar || !collapsePropertiesBtn || !lightboxOverlay || !contextMenu || !sidebarResizer || !lightboxVideo) {
+    if (!mainContent || !sidebar || !collapseBtn || !mainLayout || !propertiesSidebar || !collapsePropertiesBtn || !lightboxOverlay || !contextMenu || !sidebarResizer || !lightboxVideo || !lightboxAudio) {
         console.error('Core UI elements not found. App cannot initialize.');
         return;
     }
@@ -856,14 +951,22 @@ function main() {
                          <option value="all">All</option>
                          <option value="images">Images</option>
                          <option value="videos">Videos</option>
+                         <option value="audio">Audio</option>
                      </select>
                  </div>
                 <div class="asset-grid">
                     ${assets.map(asset => {
-                        const isVideo = asset.thumbnail.startsWith('blob:');
-                        const mediaElement = isVideo
-                            ? `<video src="${asset.thumbnail}" autoplay muted loop playsinline></video>`
-                            : `<img src="${asset.thumbnail}" alt="Generated asset thumbnail">`;
+                        const isVideo = asset.nodeType.startsWith('veo');
+                        const isAudio = asset.nodeType === 'tts';
+                        let mediaElement = '';
+
+                        if (isVideo) {
+                            mediaElement = `<video src="${asset.thumbnail}" autoplay muted loop playsinline></video>`;
+                        } else if (isAudio) {
+                             mediaElement = `<audio src="${asset.thumbnail}" controls></audio>`;
+                        } else {
+                            mediaElement = `<img src="${asset.thumbnail}" alt="Generated asset thumbnail">`;
+                        }
                         
                         return `
                         <div class="asset-thumbnail" data-asset-id="${asset.id}" data-node-id="${asset.nodeId}" data-node-type="${asset.nodeType}" role="button" tabindex="0" aria-label="Preview asset ${asset.id}" draggable="true">
@@ -872,18 +975,20 @@ function main() {
                                 <div class="asset-meta">
                                     <span class="chip">${modelRegistry[asset.nodeType]?.name || asset.nodeType}</span>
                                     ${asset.meta?.resolution ? `<span class="chip">${asset.meta.resolution}</span>` : ''}
+                                     ${asset.meta?.type ? `<span class="chip">${asset.meta.type}</span>` : ''}
                                 </div>
                             </div>
                         </div>
                         `}).join('')}
                 </div>`;
             document.querySelectorAll('.asset-thumbnail').forEach(thumb => {
-                const mediaEl = thumb.querySelector('img, video') as HTMLImageElement | HTMLVideoElement;
+                const mediaEl = thumb.querySelector('img, video, audio') as HTMLImageElement | HTMLVideoElement | HTMLAudioElement;
                 if (!mediaEl) return;
                 const src = mediaEl.src;
-                thumb.addEventListener('dblclick', () => openLightbox(src));
+                const nodeType = (thumb as HTMLElement).dataset.nodeType || '';
+                thumb.addEventListener('dblclick', () => openLightbox(src, nodeType));
                 thumb.addEventListener('keydown', (e) => {
-                    if ((e as KeyboardEvent).key === 'Enter') openLightbox(src);
+                    if ((e as KeyboardEvent).key === 'Enter') openLightbox(src, nodeType);
                 });
             });
         } else {
@@ -1639,17 +1744,23 @@ function main() {
             }
         }
     };
-    const openLightbox = (src: string) => {
-        if (!lightboxOverlay || !lightboxImage || !lightboxVideo) return;
+    const openLightbox = (src: string, nodeType: string) => {
+        if (!lightboxOverlay || !lightboxImage || !lightboxVideo || !lightboxAudio) return;
         previouslyFocusedElement = document.activeElement as HTMLElement;
 
-        if (src.startsWith('blob:')) {
-            lightboxImage.classList.add('hidden');
+        lightboxImage.classList.add('hidden');
+        lightboxVideo.classList.add('hidden');
+        lightboxAudio.classList.add('hidden');
+
+        if (nodeType.startsWith('veo')) {
             lightboxVideo.classList.remove('hidden');
             lightboxVideo.src = src;
             lightboxVideo.play();
+        } else if (nodeType === 'tts') {
+            lightboxAudio.classList.remove('hidden');
+            lightboxAudio.src = src;
+            lightboxAudio.play();
         } else {
-            lightboxVideo.classList.add('hidden');
             lightboxImage.classList.remove('hidden');
             lightboxImage.src = src || "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 600'%3E%3Crect width='800' height='600' fill='%252525'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='30' fill='%252555'%3EAsset Preview%3C/text%3E%3C/svg%3E";
         }
@@ -1659,14 +1770,15 @@ function main() {
         lightboxClose?.focus();
     };
     const closeLightbox = () => {
-        if (!lightboxOverlay || !lightboxVideo) return;
+        if (!lightboxOverlay || !lightboxVideo || !lightboxAudio) return;
         lightboxOverlay.classList.add('hidden');
         lightboxOverlay.removeEventListener('keydown', lightboxFocusTrap);
         
-        if (!lightboxVideo.paused) {
-            lightboxVideo.pause();
-        }
+        if (!lightboxVideo.paused) lightboxVideo.pause();
+        if (!lightboxAudio.paused) lightboxAudio.pause();
+        
         lightboxVideo.src = ''; // Release resource
+        lightboxAudio.src = '';
 
         previouslyFocusedElement?.focus();
     };
