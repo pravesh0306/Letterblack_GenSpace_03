@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // FIX: The `LiveSession` type is not exported from "@google/genai". Removed it from the import.
-import { GoogleGenAI, Modality } from "@google/genai";
+import { GoogleGenAI, Modality, FunctionDeclaration, Type, VideoGenerationReferenceType } from "@google/genai";
 
-// --- State Interfaces ---
+// ─── Interfaces & Types ───
 interface NodeData {
     text?: string;
 }
@@ -45,6 +45,8 @@ interface UIState {
     selectedNodeIds: string[];
     selectedClipId: string | null;
     isTimelineActive: boolean;
+    sidebarOpen: boolean;
+    propertiesSidebarOpen: boolean;
     timeline: {
         currentTime: number; // in pixels
     };
@@ -76,6 +78,7 @@ interface GalleryAsset {
     sourceVideo?: any; // To store the video object from the Veo API response
 }
 
+// ─── Constants & Global Registry ───
 const modelRegistry: Record<string, { name: string, type: string, generative: boolean }> = {
     prompt: { name: 'Prompt', type: 'Input', generative: false },
     nanobanana: { name: 'NanoBanana', type: 'Image Gen', generative: true },
@@ -86,126 +89,131 @@ const modelRegistry: Record<string, { name: string, type: string, generative: bo
     output: { name: 'Output', type: 'Final Asset', generative: false },
 };
 
-// =================================================================
-// --- STATE MANAGEMENT ---
-// =================================================================
-let projectState: ProjectState; // The currently active project
-const subscribers: ((state: ProjectState) => void)[] = [];
-let saveStateTimeout: number | null = null;
+const LOCAL_STORAGE_PROJECTS_KEY = 'letterblack-projects';
+const LOCAL_STORAGE_GALLERY_KEY = 'gallery';
+const LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
+const LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY = 'properties-sidebar-collapsed';
 
-const showToast = (message: string, type: 'success' | 'error' = 'success') => {
-    const container = document.getElementById('toast-container');
-    if (!container) return;
-    const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
-    toast.textContent = message;
-    container.appendChild(toast);
-    setTimeout(() => {
-        toast.classList.add('show');
-    }, 10);
-    setTimeout(() => {
-        toast.classList.remove('show');
-        setTimeout(() => {
-            toast.remove();
-        }, 300);
-    }, 4000);
+// ─── UI Feedback Utilities ───
+const UI = {
+    Feedback: {
+        showToast: (message: string, type: 'success' | 'error' = 'success') => {
+            const container = document.getElementById('toast-container');
+            if (!container) return;
+            const toast = document.createElement('div');
+            toast.className = `toast toast-${type}`;
+            toast.textContent = message;
+            container.appendChild(toast);
+            setTimeout(() => {
+                toast.classList.add('show');
+            }, 10);
+            setTimeout(() => {
+                toast.classList.remove('show');
+                setTimeout(() => {
+                    toast.remove();
+                }, 300);
+            }, 4000);
+        }
+    }
 };
 
-// --- Audio Helper Functions ---
-function decode(base64: string): Uint8Array {
-  const binaryString = atob(base64);
-  const len = binaryString.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-  return bytes;
-}
+// ─── Audio Utilities ───
+const AudioUtils = {
+    decodeBase64ToBytes: (base64: string): Uint8Array => {
+        const binaryString = atob(base64);
+        const len = binaryString.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+            bytes[i] = binaryString.charCodeAt(i);
+        }
+        return bytes;
+    },
 
-function encode(bytes: Uint8Array) {
-  let binary = '';
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
+    encodeBytesToBase64: (bytes: Uint8Array): string => {
+        let binary = '';
+        const len = bytes.byteLength;
+        for (let i = 0; i < len; i++) {
+            binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary);
+    },
 
-async function decodeAudioData(
-  data: Uint8Array,
-  ctx: AudioContext,
-  sampleRate: number,
-  numChannels: number,
-): Promise<AudioBuffer> {
-  const dataInt16 = new Int16Array(data.buffer);
-  const frameCount = dataInt16.length / numChannels;
-  const buffer = ctx.createBuffer(numChannels, frameCount, sampleRate);
+    decodePcmAudioData: async (
+        data: Uint8Array,
+        ctx: AudioContext,
+        sampleRate: number,
+        numChannels: number,
+    ): Promise<AudioBuffer> => {
+        const dataInt16 = new Int16Array(data.buffer);
+        const frameCount = dataInt16.length / numChannels;
+        const buffer = ctx.createBuffer(numChannels, frameCount, sampleRate);
 
-  for (let channel = 0; channel < numChannels; channel++) {
-    const channelData = buffer.getChannelData(channel);
-    for (let i = 0; i < frameCount; i++) {
-      channelData[i] = dataInt16[i * numChannels + channel] / 32768.0;
+        for (let channel = 0; channel < numChannels; channel++) {
+            const channelData = buffer.getChannelData(channel);
+            for (let i = 0; i < frameCount; i++) {
+                channelData[i] = dataInt16[i * numChannels + channel] / 32768.0;
+            }
+        }
+        return buffer;
+    },
+
+    writeString: (view: DataView, offset: number, string: string) => {
+        for (let i = 0; i < string.length; i++) {
+            view.setUint8(offset + i, string.charCodeAt(i));
+        }
+    },
+
+    createWavBlob: (pcmData: Uint8Array, sampleRate: number = 24000, numChannels: number = 1, bitsPerSample: number = 16): Blob => {
+        const dataSize = pcmData.length;
+        const blockAlign = (numChannels * bitsPerSample) / 8;
+        const byteRate = sampleRate * blockAlign;
+
+        const buffer = new ArrayBuffer(44 + dataSize);
+        const view = new DataView(buffer);
+
+        // RIFF chunk descriptor
+        AudioUtils.writeString(view, 0, 'RIFF');
+        view.setUint32(4, 36 + dataSize, true);
+        AudioUtils.writeString(view, 8, 'WAVE');
+
+        // "fmt " sub-chunk
+        AudioUtils.writeString(view, 12, 'fmt ');
+        view.setUint32(16, 16, true); // Subchunk1Size
+        view.setUint16(20, 1, true); // AudioFormat (PCM=1)
+        view.setUint16(22, numChannels, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, byteRate, true);
+        view.setUint16(32, blockAlign, true);
+        view.setUint16(34, bitsPerSample, true);
+
+        // "data" sub-chunk
+        AudioUtils.writeString(view, 36, 'data');
+        view.setUint32(40, dataSize, true);
+
+        // Write PCM data
+        new Uint8Array(buffer, 44).set(pcmData);
+
+        return new Blob([view], { type: 'audio/wav' });
+    },
+
+    createPcmBlob: (data: Float32Array, sampleRate: number = 16000): { data: string, mimeType: string } => {
+        const l = data.length;
+        const int16 = new Int16Array(l);
+        for (let i = 0; i < l; i++) {
+            int16[i] = data[i] * 32768;
+        }
+        return {
+            data: AudioUtils.encodeBytesToBase64(new Uint8Array(int16.buffer)),
+            mimeType: `audio/pcm;rate=${sampleRate}`,
+        };
     }
-  }
-  return buffer;
-}
+};
 
-
-function writeString(view: DataView, offset: number, string: string) {
-    for (let i = 0; i < string.length; i++) {
-        view.setUint8(offset + i, string.charCodeAt(i));
-    }
-}
-
-function createWavBlob(pcmData: Uint8Array): Blob {
-    const sampleRate = 24000;
-    const numChannels = 1;
-    const bitsPerSample = 16;
-    const dataSize = pcmData.length;
-    const blockAlign = (numChannels * bitsPerSample) / 8;
-    const byteRate = sampleRate * blockAlign;
-
-    const buffer = new ArrayBuffer(44 + dataSize);
-    const view = new DataView(buffer);
-
-    // RIFF chunk descriptor
-    writeString(view, 0, 'RIFF');
-    view.setUint32(4, 36 + dataSize, true);
-    writeString(view, 8, 'WAVE');
-
-    // "fmt " sub-chunk
-    writeString(view, 12, 'fmt ');
-    view.setUint32(16, 16, true); // Subchunk1Size
-    view.setUint16(20, 1, true); // AudioFormat (PCM=1)
-    view.setUint16(22, numChannels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, byteRate, true);
-    view.setUint16(32, blockAlign, true);
-    view.setUint16(34, bitsPerSample, true);
-
-    // "data" sub-chunk
-    writeString(view, 36, 'data');
-    view.setUint32(40, dataSize, true);
-
-    // Write PCM data
-    new Uint8Array(buffer, 44).set(pcmData);
-
-    return new Blob([view], { type: 'audio/wav' });
-}
-
-
-const runModel = async (node: NodeState, allNodes: NodeState[], allConnections: ConnectionState[]): Promise<GalleryAsset> => {
-    // Create a new client for each request to ensure the latest API key is used
-    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-    
-    if (node.type === 'nanobanana') {
-        const inputConnection = allConnections.find(c => c.to === node.id);
-        if (!inputConnection) throw new Error("Node has no input connection.");
-        const promptNode = allNodes.find(n => n.id === inputConnection.from && n.type === 'prompt');
-        if (!promptNode || !promptNode.data.text) throw new Error("Input connection is not a valid Prompt node.");
-        const promptText = promptNode.data.text;
-        
-        try {
+// ─── AI Integration & Model Runners ───
+const AI = {
+    NanoBanana: {
+        generateImage: async (promptText: string): Promise<GalleryAsset> => {
+            const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
             const response = await ai.models.generateContent({
                 model: 'gemini-2.5-flash-image',
                 contents: { parts: [{ text: promptText }] },
@@ -216,30 +224,22 @@ const runModel = async (node: NodeState, allNodes: NodeState[], allConnections: 
                 if (part.inlineData) {
                     const base64ImageBytes: string = part.inlineData.data;
                     const imageUrl = `data:image/png;base64,${base64ImageBytes}`;
-                    
                     return {
                         id: `asset-${Date.now()}`,
-                        nodeId: node.id,
-                        nodeType: node.type,
+                        nodeId: '', // To be filled by runModel
+                        nodeType: 'nanobanana',
                         thumbnail: imageUrl,
                         meta: { resolution: 'Generated' }
                     };
                 }
             }
             throw new Error("No image data returned from API.");
-        } catch (e) {
-            console.error("Gemini API call failed:", e);
-            throw new Error("Failed to generate image from the model.");
         }
+    },
 
-    } else if (node.type === 'tts') {
-        const inputConnection = allConnections.find(c => c.to === node.id);
-        if (!inputConnection) throw new Error("TTS node has no input connection.");
-        const promptNode = allNodes.find(n => n.id === inputConnection.from && n.type === 'prompt');
-        if (!promptNode || !promptNode.data.text) throw new Error("Input connection is not a valid Prompt node.");
-        const promptText = promptNode.data.text;
-
-        try {
+    GeminiTTS: {
+        generateSpeech: async (promptText: string): Promise<GalleryAsset> => {
+            const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
             const response = await ai.models.generateContent({
                 model: "gemini-2.5-flash-preview-tts",
                 contents: [{ parts: [{ text: promptText }] }],
@@ -253,237 +253,386 @@ const runModel = async (node: NodeState, allNodes: NodeState[], allConnections: 
 
             const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
             if (base64Audio) {
-                const pcmData = decode(base64Audio);
-                const wavBlob = createWavBlob(pcmData);
+                const pcmData = AudioUtils.decodeBase64ToBytes(base64Audio);
+                const wavBlob = AudioUtils.createWavBlob(pcmData);
                 const audioUrl = URL.createObjectURL(wavBlob);
-                
                 return {
                     id: `asset-${Date.now()}`,
-                    nodeId: node.id,
-                    nodeType: node.type,
+                    nodeId: '', // To be filled by runModel
+                    nodeType: 'tts',
                     thumbnail: audioUrl,
                     meta: { type: 'Audio' }
                 };
             }
             throw new Error("No audio data returned from API.");
-
-        } catch (e) {
-             console.error("Gemini TTS API call failed:", e);
-            throw new Error("Failed to generate audio from the model.");
         }
-    } else if (node.type === 'veo3') {
-        const inputConnection = allConnections.find(c => c.to === node.id);
-        if (!inputConnection) throw new Error("Veo node has no input connection.");
-        const inputNode = allNodes.find(n => n.id === inputConnection.from);
-        if (!inputNode) throw new Error("Invalid input connection for Veo node.");
-        
-        const videoPayload: any = {
-            model: 'veo-3.1-fast-generate-preview',
-            config: { numberOfVideos: 1, resolution: '720p', aspectRatio: '16:9' }
-        };
-        
-        if (inputNode.type === 'prompt' && inputNode.data.text) {
-            videoPayload.prompt = inputNode.data.text;
-        } else if (inputNode.type === 'nanobanana' && inputNode.assets.length > 0) {
-            const latestAsset = inputNode.assets[inputNode.assets.length - 1];
-            if (!latestAsset.thumbnail.startsWith('data:image/')) {
-                throw new Error("Input image asset is not a valid base64 image.");
-            }
-            const [header, base64Data] = latestAsset.thumbnail.split(',');
-            const mimeType = header.match(/:(.*?);/)?.[1] || 'image/png';
-            
-            videoPayload.image = { imageBytes: base64Data, mimeType: mimeType };
+    },
 
-            const promptConnection = allConnections.find(c => c.to === inputNode.id);
-            if (promptConnection) {
-                const promptNode = allNodes.find(n => n.id === promptConnection.from && n.type === 'prompt');
-                if (promptNode && promptNode.data.text) videoPayload.prompt = promptNode.data.text;
-            }
-        } else {
-            throw new Error("Veo node requires a connected Prompt or a NanoBanana node with a generated image.");
-        }
+    Veo: {
+        _checkApiKey: async (nodeId: string, assetsContent: HTMLElement): Promise<boolean> => {
+            const hasKey = await (window as any).aistudio?.hasSelectedApiKey();
+            const placeholderEl = assetsContent.querySelector<HTMLElement>('#veo-controls-placeholder');
+            if (!placeholderEl) return false;
 
-        try {
-            let operation = await ai.models.generateVideos(videoPayload);
-            
-            while (!operation.done) {
-                await new Promise(resolve => setTimeout(resolve, 10000));
-                operation = await ai.operations.getVideosOperation({ operation: operation });
+            if (hasKey) {
+                placeholderEl.innerHTML = `<button id="generate-btn-${nodeId}">Generate Video</button>`;
+                document.getElementById(`generate-btn-${nodeId}`)?.addEventListener('click', () => {
+                    assetsContent.innerHTML = `<div class="asset-grid-loading"><div class="spinner"></div><p>Generating video...<br>This may take a few minutes.</p></div>`;
+                    stateManager.actions.generateAsset(nodeId);
+                });
+                return true;
+            } else {
+                placeholderEl.innerHTML = `
+                    <div class="api-key-prompt">
+                        <p>Veo generation requires an API key with billing enabled. <a href="https://ai.google.dev/gemini-api/docs/billing" target="_blank" rel="noopener noreferrer">Learn more</a>.</p>
+                        <button id="select-api-key-btn-${nodeId}">Select API Key</button>
+                    </div>
+                `;
+                document.getElementById(`select-api-key-btn-${nodeId}`)?.addEventListener('click', async () => {
+                    await (window as any).aistudio?.openSelectKey();
+                    stateManager.emit(); // Re-render to show the generate button
+                });
+                return false;
             }
-            
-            const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-            if (!downloadLink) throw new Error("Video generation finished but no download link was provided.");
-            
-            const videoResponse = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
-            if (!videoResponse.ok) throw new Error(`Failed to download video file. Status: ${videoResponse.status}`);
-            
-            const videoBlob = await videoResponse.blob();
-            const videoUrl = URL.createObjectURL(videoBlob);
-            const videoObjectForExtension = operation.response?.generatedVideos?.[0]?.video;
-            
-            return {
-                id: `asset-${Date.now()}`,
-                nodeId: node.id,
-                nodeType: node.type,
-                thumbnail: videoUrl,
-                meta: { resolution: '720p Video' },
-                sourceVideo: videoObjectForExtension
+        },
+
+        generateVideo: async (node: NodeState, allNodes: NodeState[], allConnections: ConnectionState[]): Promise<GalleryAsset> => {
+            const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+            const inputConnection = allConnections.find(c => c.to === node.id);
+            if (!inputConnection) throw new Error("Veo node has no input connection.");
+            const inputNode = allNodes.find(n => n.id === inputConnection.from);
+            if (!inputNode) throw new Error("Invalid input connection for Veo node.");
+
+            const videoPayload: any = {
+                model: 'veo-3.1-fast-generate-preview',
+                config: { numberOfVideos: 1, resolution: '720p', aspectRatio: '16:9' }
             };
-        } catch (e: any) {
-            if (e.message.includes('Requested entity was not found')) {
-                throw new Error("API Key is invalid or missing permissions. Please select a valid key.");
+
+            if (inputNode.type === 'prompt' && inputNode.data.text) {
+                videoPayload.prompt = inputNode.data.text;
+            } else if (inputNode.type === 'nanobanana' && inputNode.assets.length > 0) {
+                const latestAsset = inputNode.assets[inputNode.assets.length - 1];
+                if (!latestAsset.thumbnail.startsWith('data:image/')) {
+                    throw new Error("Input image asset is not a valid base64 image.");
+                }
+                const [header, base64Data] = latestAsset.thumbnail.split(',');
+                const mimeType = header.match(/:(.*?);/)?.[1] || 'image/png';
+
+                videoPayload.image = { imageBytes: base64Data, mimeType: mimeType };
+
+                const promptConnection = allConnections.find(c => c.to === inputNode.id);
+                if (promptConnection) {
+                    const promptNode = allNodes.find(n => n.id === promptConnection.from && n.type === 'prompt');
+                    if (promptNode && promptNode.data.text) videoPayload.prompt = promptNode.data.text;
+                }
+            } else {
+                throw new Error("Veo node requires a connected Prompt or a NanoBanana node with a generated image.");
             }
-            console.error("Veo API call failed:", e);
-            throw new Error("Failed to generate video from the model.");
-        }
-    } else if (node.type === 'veo3_1') {
-        const inputConnections = allConnections.filter(c => c.to === node.id);
-        const inputNodes = inputConnections.map(c => allNodes.find(n => n.id === c.from)).filter(Boolean) as NodeState[];
 
-        const promptNode = inputNodes.find(n => n.type === 'prompt');
-        if (!promptNode || !promptNode.data.text) {
-            throw new Error("Veo3.1 requires a connected Prompt node with text.");
-        }
+            try {
+                let operation = await ai.models.generateVideos(videoPayload);
 
-        const imageNodes = inputNodes.filter(n => n.type === 'nanobanana').slice(0, 3);
-        if (imageNodes.length === 0) {
-            throw new Error("Veo3.1 requires at least one connected NanoBanana node with a generated image.");
-        }
+                while (!operation.done) {
+                    await new Promise(resolve => setTimeout(resolve, 10000));
+                    operation = await ai.operations.getVideosOperation({ operation: operation });
+                }
 
-        const referenceImagesPayload: any[] = [];
-        for (const imgNode of imageNodes) {
-            if (imgNode.assets.length === 0) {
-                throw new Error(`Connected NanoBanana node (${imgNode.label}) has no generated assets.`);
+                const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
+                if (!downloadLink) throw new Error("Video generation finished but no download link was provided.");
+
+                const videoResponse = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
+                if (!videoResponse.ok) throw new Error(`Failed to download video file. Status: ${videoResponse.status}`);
+
+                const videoBlob = await videoResponse.blob();
+                const videoUrl = URL.createObjectURL(videoBlob);
+                const videoObjectForExtension = operation.response?.generatedVideos?.[0]?.video;
+
+                return {
+                    id: `asset-${Date.now()}`,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                    thumbnail: videoUrl,
+                    meta: { resolution: '720p Video' },
+                    sourceVideo: videoObjectForExtension
+                };
+            } catch (e: any) {
+                if (e.message.includes('Requested entity was not found')) {
+                    throw new Error("API Key is invalid or missing permissions. Please select a valid key.");
+                }
+                console.error("Veo API call failed:", e);
+                throw new Error("Failed to generate video from the model.");
             }
-            const latestAsset = imgNode.assets[imgNode.assets.length - 1];
-            if (!latestAsset.thumbnail.startsWith('data:image/')) {
-                throw new Error(`Asset from ${imgNode.label} is not a valid base64 image.`);
-            }
-            const [header, base64Data] = latestAsset.thumbnail.split(',');
-            const mimeType = header.match(/:(.*?);/)?.[1] || 'image/png';
+        },
 
-            referenceImagesPayload.push({
-                image: { imageBytes: base64Data, mimeType: mimeType },
-                referenceType: 'ASSET',
-            });
-        }
+        generateMultiImageVideo: async (node: NodeState, allNodes: NodeState[], allConnections: ConnectionState[]): Promise<GalleryAsset> => {
+            const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+            const inputConnections = allConnections.filter(c => c.to === node.id);
+            const inputNodes = inputConnections.map(c => allNodes.find(n => n.id === c.from)).filter(Boolean) as NodeState[];
 
-        const videoPayload: any = {
-            model: 'veo-3.1-generate-preview',
-            prompt: promptNode.data.text,
-            config: {
-                numberOfVideos: 1,
-                referenceImages: referenceImagesPayload,
-                resolution: '720p',
-                aspectRatio: '16:9'
+            const promptNode = inputNodes.find(n => n.type === 'prompt');
+            if (!promptNode || !promptNode.data.text) {
+                throw new Error("Veo3.1 requires a connected Prompt node with text.");
             }
-        };
 
-        try {
-            let operation = await ai.models.generateVideos(videoPayload);
-            
-            while (!operation.done) {
-                await new Promise(resolve => setTimeout(resolve, 10000));
-                operation = await ai.operations.getVideosOperation({ operation: operation });
+            const imageNodes = inputNodes.filter(n => n.type === 'nanobanana').slice(0, 3);
+            if (imageNodes.length === 0) {
+                throw new Error("Veo3.1 requires at least one connected NanoBanana node with a generated image.");
             }
-            
-            const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-            if (!downloadLink) throw new Error("Video generation finished but no download link was provided.");
-            
-            const videoResponse = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
-            if (!videoResponse.ok) throw new Error(`Failed to download video file. Status: ${videoResponse.status}`);
-            
-            const videoBlob = await videoResponse.blob();
-            const videoUrl = URL.createObjectURL(videoBlob);
-            const videoObjectForExtension = operation.response?.generatedVideos?.[0]?.video;
-            
-            return {
-                id: `asset-${Date.now()}`,
-                nodeId: node.id,
-                nodeType: node.type,
-                thumbnail: videoUrl,
-                meta: { resolution: '720p Video' },
-                sourceVideo: videoObjectForExtension
+
+            const referenceImagesPayload: any[] = [];
+            for (const imgNode of imageNodes) {
+                if (imgNode.assets.length === 0) {
+                    throw new Error(`Connected NanoBanana node (${imgNode.label}) has no generated assets.`);
+                }
+                const latestAsset = imgNode.assets[imgNode.assets.length - 1];
+                if (!latestAsset.thumbnail.startsWith('data:image/')) {
+                    throw new Error(`Asset from ${imgNode.label} is not a valid base64 image.`);
+                }
+                const [header, base64Data] = latestAsset.thumbnail.split(',');
+                const mimeType = header.match(/:(.*?);/)?.[1] || 'image/png';
+
+                referenceImagesPayload.push({
+                    image: { imageBytes: base64Data, mimeType: mimeType },
+                    referenceType: VideoGenerationReferenceType.ASSET,
+                });
+            }
+
+            const videoPayload: any = {
+                model: 'veo-3.1-generate-preview',
+                prompt: promptNode.data.text,
+                config: {
+                    numberOfVideos: 1,
+                    referenceImages: referenceImagesPayload,
+                    resolution: '720p',
+                    aspectRatio: '16:9'
+                }
             };
-        } catch (e: any) {
-            if (e.message.includes('Requested entity was not found')) {
-                throw new Error("API Key is invalid or missing permissions. Please select a valid key.");
+
+            try {
+                let operation = await ai.models.generateVideos(videoPayload);
+
+                while (!operation.done) {
+                    await new Promise(resolve => setTimeout(resolve, 10000));
+                    operation = await ai.operations.getVideosOperation({ operation: operation });
+                }
+
+                const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
+                if (!downloadLink) throw new Error("Video generation finished but no download link was provided.");
+
+                const videoResponse = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
+                if (!videoResponse.ok) throw new Error(`Failed to download video file. Status: ${videoResponse.status}`);
+
+                const videoBlob = await videoResponse.blob();
+                const videoUrl = URL.createObjectURL(videoBlob);
+                const videoObjectForExtension = operation.response?.generatedVideos?.[0]?.video;
+
+                return {
+                    id: `asset-${Date.now()}`,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                    thumbnail: videoUrl,
+                    meta: { resolution: '720p Video' },
+                    sourceVideo: videoObjectForExtension
+                };
+            } catch (e: any) {
+                if (e.message.includes('Requested entity was not found')) {
+                    throw new Error("API Key is invalid or missing permissions. Please select a valid key.");
+                }
+                console.error("Veo API call failed:", e);
+                throw new Error("Failed to generate video from the model.");
             }
-            console.error("Veo API call failed:", e);
-            throw new Error("Failed to generate video from the model.");
-        }
-    } else if (node.type === 'veo_extend') {
-        const inputConnections = allConnections.filter(c => c.to === node.id);
-        const inputNodes = inputConnections.map(c => allNodes.find(n => n.id === c.from)).filter(Boolean) as NodeState[];
+        },
 
-        const promptNode = inputNodes.find(n => n.type === 'prompt');
-        const videoNode = inputNodes.find(n => n.type === 'veo3' || n.type === 'veo3_1' || n.type === 'veo_extend');
+        extendVideo: async (node: NodeState, allNodes: NodeState[], allConnections: ConnectionState[]): Promise<GalleryAsset> => {
+            const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+            const inputConnections = allConnections.filter(c => c.to === node.id);
+            const inputNodes = inputConnections.map(c => allNodes.find(n => n.id === c.from)).filter(Boolean) as NodeState[];
 
-        if (!promptNode || !promptNode.data.text) {
-            throw new Error("Veo Extend requires a connected Prompt node with text.");
-        }
-        if (!videoNode) {
-            throw new Error("Veo Extend requires a connected Veo video node as input.");
-        }
-        if (videoNode.assets.length === 0) {
-            throw new Error(`Connected video node (${videoNode.label}) has no generated assets.`);
-        }
+            const promptNode = inputNodes.find(n => n.type === 'prompt');
+            const videoNode = inputNodes.find(n => n.type === 'veo3' || n.type === 'veo3_1' || n.type === 'veo_extend');
 
-        const sourceAsset = videoNode.assets[videoNode.assets.length - 1];
-        if (!sourceAsset.sourceVideo) {
-            throw new Error(`The asset from ${videoNode.label} is not extendable (missing source video data).`);
-        }
-
-        const videoPayload: any = {
-          model: 'veo-3.1-generate-preview',
-          prompt: promptNode.data.text,
-          video: sourceAsset.sourceVideo,
-          config: {
-            numberOfVideos: 1,
-            resolution: '720p',
-            aspectRatio: '16:9',
-          }
-        };
-        
-        try {
-            let operation = await ai.models.generateVideos(videoPayload);
-            
-            while (!operation.done) {
-                await new Promise(resolve => setTimeout(resolve, 10000));
-                operation = await ai.operations.getVideosOperation({ operation: operation });
+            if (!promptNode || !promptNode.data.text) {
+                throw new Error("Veo Extend requires a connected Prompt node with text.");
             }
-            
-            const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-            if (!downloadLink) throw new Error("Video extension finished but no download link was provided.");
-            
-            const videoResponse = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
-            if (!videoResponse.ok) throw new Error(`Failed to download extended video file. Status: ${videoResponse.status}`);
-            
-            const videoBlob = await videoResponse.blob();
-            const videoUrl = URL.createObjectURL(videoBlob);
-            const videoObjectForExtension = operation.response?.generatedVideos?.[0]?.video;
-            
-            return {
-                id: `asset-${Date.now()}`,
-                nodeId: node.id,
-                nodeType: node.type,
-                thumbnail: videoUrl,
-                meta: { resolution: '720p Extended' },
-                sourceVideo: videoObjectForExtension
+            if (!videoNode) {
+                throw new Error("Veo Extend requires a connected Veo video node as input.");
+            }
+            if (videoNode.assets.length === 0) {
+                throw new Error(`Connected video node (${videoNode.label}) has no generated assets.`);
+            }
+
+            const sourceAsset = videoNode.assets[videoNode.assets.length - 1];
+            if (!sourceAsset.sourceVideo) {
+                throw new Error(`The asset from ${videoNode.label} is not extendable (missing source video data).`);
+            }
+
+            const videoPayload: any = {
+                model: 'veo-3.1-generate-preview',
+                prompt: promptNode.data.text,
+                video: sourceAsset.sourceVideo,
+                config: {
+                    numberOfVideos: 1,
+                    resolution: '720p',
+                    aspectRatio: sourceAsset.sourceVideo.aspectRatio || '16:9', // Use same aspect ratio
+                }
             };
-        } catch (e: any) {
-            if (e.message.includes('Requested entity was not found')) {
-                throw new Error("API Key is invalid or missing permissions. Please select a valid key.");
-            }
-            console.error("Veo Extend API call failed:", e);
-            throw new Error("Failed to extend video from the model.");
-        }
 
-    } else {
-        throw new Error(`Model type '${node.type}' is not supported for generation.`);
+            try {
+                let operation = await ai.models.generateVideos(videoPayload);
+
+                while (!operation.done) {
+                    await new Promise(resolve => setTimeout(resolve, 10000));
+                    operation = await ai.operations.getVideosOperation({ operation: operation });
+                }
+
+                const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
+                if (!downloadLink) throw new Error("Video extension finished but no download link was provided.");
+
+                const videoResponse = await fetch(`${downloadLink}&key=${process.env.API_KEY}`);
+                if (!videoResponse.ok) throw new Error(`Failed to download extended video file. Status: ${videoResponse.status}`);
+
+                const videoBlob = await videoResponse.blob();
+                const videoUrl = URL.createObjectURL(videoBlob);
+                const videoObjectForExtension = operation.response?.generatedVideos?.[0]?.video;
+
+                return {
+                    id: `asset-${Date.now()}`,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                    thumbnail: videoUrl,
+                    meta: { resolution: '720p Extended' },
+                    sourceVideo: videoObjectForExtension
+                };
+            } catch (e: any) {
+                if (e.message.includes('Requested entity was not found')) {
+                    throw new Error("API Key is invalid or missing permissions. Please select a valid key.");
+                }
+                console.error("Veo Extend API call failed:", e);
+                throw new Error("Failed to extend video from the model.");
+            }
+        }
+    },
+
+    runModel: async (node: NodeState, allNodes: NodeState[], allConnections: ConnectionState[]): Promise<GalleryAsset> => {
+        let newAsset: GalleryAsset;
+        try {
+            switch (node.type) {
+                case 'nanobanana':
+                    const inputConnectionNano = allConnections.find(c => c.to === node.id);
+                    if (!inputConnectionNano) throw new Error("Node has no input connection.");
+                    const promptNodeNano = allNodes.find(n => n.id === inputConnectionNano.from && n.type === 'prompt');
+                    if (!promptNodeNano || !promptNodeNano.data.text) throw new Error("Input connection is not a valid Prompt node.");
+                    newAsset = await AI.NanoBanana.generateImage(promptNodeNano.data.text);
+                    break;
+                case 'tts':
+                    const inputConnectionTTS = allConnections.find(c => c.to === node.id);
+                    if (!inputConnectionTTS) throw new Error("TTS node has no input connection.");
+                    const promptNodeTTS = allNodes.find(n => n.id === inputConnectionTTS.from && n.type === 'prompt');
+                    if (!promptNodeTTS || !promptNodeTTS.data.text) throw new Error("Input connection is not a valid Prompt node.");
+                    newAsset = await AI.GeminiTTS.generateSpeech(promptNodeTTS.data.text);
+                    break;
+                case 'veo3':
+                    newAsset = await AI.Veo.generateVideo(node, allNodes, allConnections);
+                    break;
+                case 'veo3_1':
+                    newAsset = await AI.Veo.generateMultiImageVideo(node, allNodes, allConnections);
+                    break;
+                case 'veo_extend':
+                    newAsset = await AI.Veo.extendVideo(node, allNodes, allConnections);
+                    break;
+                default:
+                    throw new Error(`Model type '${node.type}' is not supported for generation.`);
+            }
+            // Add nodeId to the generated asset
+            newAsset.nodeId = node.id;
+            return newAsset;
+        } catch (error) {
+            console.error("AI Model generation failed:", error);
+            throw error;
+        }
     }
 };
 
+// ─── State Management ───
+let projectState: ProjectState; // The currently active project
+const subscribers: ((state: ProjectState) => void)[] = [];
+let saveStateTimeout: number | null = null;
+
+const getAllProjectsFromStorage = (): AllProjects => {
+    try {
+        const savedData = localStorage.getItem(LOCAL_STORAGE_PROJECTS_KEY);
+        if (savedData) {
+            const parsed = JSON.parse(savedData);
+            if (parsed.projects && Array.isArray(parsed.projects)) {
+                return parsed;
+            }
+        }
+    } catch (e) {
+        console.error("Failed to parse project data from localStorage:", e);
+    }
+    return { activeProjectId: null, projects: [] };
+};
+
+const getDefaultProjectState = (): ProjectState => ({
+    id: `proj-${Date.now()}`,
+    name: 'Untitled Project',
+    lastOpened: Date.now(),
+    nodes: [
+        { id: 'node-prompt-1', type: 'prompt', label: 'Prompt', top: 180, left: 10, inputs: [], outputs: ['node-nanobanana-1'], data: { text: 'A neon hologram of a cat driving...' }, assets: [] },
+        { id: 'node-nanobanana-1', type: 'nanobanana', label: 'Image Generation', top: 105, left: 335, inputs: ['node-prompt-1'], outputs: ['node-veo3-1'], data: {}, assets: [] },
+        { id: 'node-veo3-1', type: 'veo3', label: 'Video Generation', top: 255, left: 685, inputs: ['node-nanobanana-1'], outputs: ['node-output-1'], data: {}, assets: [] },
+        { id: 'node-output-1', type: 'output', label: 'Final Asset', top: 180, left: 1035, inputs: ['node-veo3-1'], outputs: [], data: {}, assets: [] },
+    ],
+    connections: [
+        { id: 'conn-1', from: 'node-prompt-1', to: 'node-nanobanana-1' },
+        { id: 'conn-2', from: 'node-nanobanana-1', to: 'node-veo3-1' },
+        { id: 'conn-3', from: 'node-veo3-1', to: 'node-output-1' },
+    ],
+    timeline: {
+        tracks: [{ id: 'V1', clips: [] }]
+    },
+    ui: {
+        selectedNodeIds: [],
+        selectedClipId: null,
+        isTimelineActive: false,
+        sidebarOpen: !(localStorage.getItem(LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY) === 'true'),
+        propertiesSidebarOpen: !(localStorage.getItem(LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY) === 'true'),
+        timeline: { currentTime: 50 }
+    }
+});
+
+const loadInitialState = () => {
+    let allProjectsData = getAllProjectsFromStorage();
+
+    if (allProjectsData.projects.length === 0) {
+        const newProject = getDefaultProjectState();
+        allProjectsData.projects.push(newProject);
+        allProjectsData.activeProjectId = newProject.id;
+        localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
+    }
+
+    const activeId = allProjectsData.activeProjectId;
+    let activeProject = allProjectsData.projects.find(p => p.id === activeId);
+
+    if (!activeProject) {
+        activeProject = allProjectsData.projects[0];
+        allProjectsData.activeProjectId = activeProject.id;
+        localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
+    }
+
+    // Ensure UI state is properly initialized from localStorage or defaults
+    const isSidebarCollapsed = localStorage.getItem(LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY) === 'true';
+    const isPropertiesSidebarCollapsed = localStorage.getItem(LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY) === 'true';
+
+    projectState = {
+        ...activeProject,
+        ui: {
+            ...activeProject.ui,
+            sidebarOpen: !isSidebarCollapsed,
+            propertiesSidebarOpen: !isPropertiesSidebarCollapsed,
+        }
+    };
+};
 
 const stateManager = {
     subscribe: (callback: (state: ProjectState) => void) => {
@@ -525,13 +674,13 @@ const stateManager = {
             } else {
                 allProjectsData.projects.push({ ...projectState, lastOpened: Date.now() });
             }
-            localStorage.setItem('letterblack-projects', JSON.stringify(allProjectsData));
+            localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
 
             if (saveStatusEl && saveSpinner) {
-                 saveSpinner.classList.add('hidden');
-                 saveStatusEl.textContent = '● Saved';
-                 saveStatusEl.style.color = '#28c940';
-                 saveStatusEl.title = `Last saved: ${new Date().toLocaleTimeString()}`;
+                saveSpinner.classList.add('hidden');
+                saveStatusEl.textContent = '● Saved';
+                saveStatusEl.style.color = '#28c940';
+                saveStatusEl.title = `Last saved: ${new Date().toLocaleTimeString()}`;
             }
         }, 1500);
 
@@ -544,7 +693,7 @@ const stateManager = {
             }));
         },
         setSelectedNodes: (nodeIds: string[]) => {
-             stateManager.setState(prevState => ({ ui: { ...prevState.ui, selectedNodeIds: nodeIds, selectedClipId: null } }));
+            stateManager.setState(prevState => ({ ui: { ...prevState.ui, selectedNodeIds: nodeIds, selectedClipId: null } }));
         },
         setSelectedClip: (clipId: string | null) => {
             stateManager.setState(prevState => ({ ui: { ...prevState.ui, selectedClipId: clipId, selectedNodeIds: [] } }));
@@ -580,11 +729,11 @@ const stateManager = {
             stateManager.setState(prevState => {
                 const selectedIds = prevState.ui.selectedNodeIds;
                 if (selectedIds.length === 0) return {};
-                
+
                 const newNodes = prevState.nodes.filter(n => !selectedIds.includes(n.id));
                 const newConnections = prevState.connections.filter(c => !selectedIds.includes(c.from) && !selectedIds.includes(c.to));
-                
-                return { nodes: newNodes, connections: newConnections, ui: {...prevState.ui, selectedNodeIds: []} };
+
+                return { nodes: newNodes, connections: newConnections, ui: { ...prevState.ui, selectedNodeIds: [] } };
             });
         },
         addClipToTimeline: (assetId: string, nodeType: string, trackId: string = 'V1', start: number = 10) => {
@@ -599,7 +748,7 @@ const stateManager = {
                 return {
                     timeline: {
                         ...prevState.timeline,
-                        tracks: prevState.timeline.tracks.map(track => 
+                        tracks: prevState.timeline.tracks.map(track =>
                             track.id === trackId ? { ...track, clips: [...track.clips, newClip] } : track
                         )
                     }
@@ -628,208 +777,326 @@ const stateManager = {
             if (!node) return;
 
             try {
-                const newAsset = await runModel(node, state.nodes, state.connections);
-                
+                const newAsset = await AI.runModel(node, state.nodes, state.connections);
+
                 stateManager.setState(prev => ({
-                    nodes: prev.nodes.map(n => n.id === nodeId ? {...n, assets: [...n.assets, newAsset]} : n)
+                    nodes: prev.nodes.map(n => n.id === nodeId ? { ...n, assets: [...n.assets, newAsset] } : n)
                 }));
-                showToast('Asset generated successfully!', 'success');
-    
+                UI.Feedback.showToast('Asset generated successfully!', 'success');
+
             } catch (error) {
                 console.error(error);
-                showToast((error as Error).message, 'error');
+                UI.Feedback.showToast((error as Error).message, 'error');
                 // Re-render to remove the loading state on failure
-                stateManager.setState({}); 
+                stateManager.setState({});
             }
         },
-        addAssetToGallery: (assetId: string) => {
-            const state = stateManager.getState();
-            let assetToAdd: GalleryAsset | null = null;
-            for (const node of state.nodes) {
-                const foundAsset = node.assets.find(a => a.id === assetId);
-                if (foundAsset) {
-                    assetToAdd = foundAsset;
-                    break;
-                }
-            }
-            if (assetToAdd) {
-                const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem('gallery') || '[]');
-                if (!galleryAssets.some(a => a.id === assetToAdd!.id)) {
-                    galleryAssets.push(assetToAdd);
-                    localStorage.setItem('gallery', JSON.stringify(galleryAssets));
-                    showToast(`Asset sent to Gallery!`);
-                } else {
-                    showToast(`Asset is already in the Gallery.`);
-                }
+        addAssetToGallery: (asset: GalleryAsset) => {
+            const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem(LOCAL_STORAGE_GALLERY_KEY) || '[]');
+            if (!galleryAssets.some(a => a.id === asset.id)) {
+                galleryAssets.push(asset);
+                localStorage.setItem(LOCAL_STORAGE_GALLERY_KEY, JSON.stringify(galleryAssets));
+                UI.Feedback.showToast(`Asset sent to Gallery!`);
             } else {
-                 console.error(`Asset with ID ${assetId} not found in any node.`);
+                UI.Feedback.showToast(`Asset is already in the Gallery.`);
             }
         },
         renameProject: (newName: string) => {
-             stateManager.setState({ name: newName });
+            stateManager.setState({ name: newName });
         },
         toggleTimeline: () => {
             stateManager.setState(prevState => ({
                 ui: { ...prevState.ui, isTimelineActive: !prevState.ui.isTimelineActive }
             }));
         },
-    }
-};
-
-const getAllProjectsFromStorage = (): AllProjects => {
-    try {
-        const savedData = localStorage.getItem('letterblack-projects');
-        if (savedData) {
-            const parsed = JSON.parse(savedData);
-            // Basic validation
-            if (parsed.projects && Array.isArray(parsed.projects)) {
-                return parsed;
-            }
+        setSidebarOpen: (isOpen: boolean) => {
+            stateManager.setState(prevState => ({ ui: { ...prevState.ui, sidebarOpen: isOpen } }));
+            localStorage.setItem(LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY, String(!isOpen));
+        },
+        setPropertiesSidebarOpen: (isOpen: boolean) => {
+            stateManager.setState(prevState => ({ ui: { ...prevState.ui, propertiesSidebarOpen: isOpen } }));
+            localStorage.setItem(LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY, String(!isOpen));
         }
-    } catch (e) {
-        console.error("Failed to parse project data from localStorage:", e);
     }
-    // Return a default empty structure if anything fails
-    return { activeProjectId: null, projects: [] };
 };
 
-const getDefaultProjectState = (): ProjectState => ({
-    id: `proj-${Date.now()}`,
-    name: 'Untitled Project',
-    lastOpened: Date.now(),
-    nodes: [
-        { id: 'node-prompt-1', type: 'prompt', label: 'Prompt', top: 180, left: 10, inputs: [], outputs: ['node-nanobanana-1'], data: { text: 'A neon hologram of a cat driving...' }, assets: [] },
-        { id: 'node-nanobanana-1', type: 'nanobanana', label: 'Image Generation', top: 105, left: 335, inputs: ['node-prompt-1'], outputs: ['node-veo3-1'], data: {}, assets: [] },
-        { id: 'node-veo3-1', type: 'veo3', label: 'Video Generation', top: 255, left: 685, inputs: ['node-nanobanana-1'], outputs: ['node-output-1'], data: {}, assets: [] },
-        { id: 'node-output-1', type: 'output', label: 'Final Asset', top: 180, left: 1035, inputs: ['node-veo3-1'], outputs:[], data: {}, assets: [] },
-    ],
-    connections: [
-        { id: 'conn-1', from: 'node-prompt-1', to: 'node-nanobanana-1' },
-        { id: 'conn-2', from: 'node-nanobanana-1', to: 'node-veo3-1' },
-        { id: 'conn-3', from: 'node-veo3-1', to: 'node-output-1' },
-    ],
-    timeline: {
-        tracks: [{ id: 'V1', clips: [] }]
-    },
-    ui: {
-        selectedNodeIds: [],
-        selectedClipId: null,
-        isTimelineActive: false,
-        timeline: { currentTime: 50 }
-    }
-});
+// ─── Core UI Rendering & Updates ───
+const updateSvgPath = (path: SVGPathElement, fromNode: NodeState, toNode: NodeState, scale: number = 1) => {
+    const fromEl = document.getElementById(fromNode.id);
+    const toEl = document.getElementById(toNode.id);
+    if (!fromEl || !toEl) return;
 
-const loadInitialState = () => {
-    let allProjectsData = getAllProjectsFromStorage();
+    const fromRect = fromEl.getBoundingClientRect();
+    const toRect = toEl.getBoundingClientRect();
+    const canvasRect = document.getElementById('node-canvas')?.getBoundingClientRect();
+    if (!canvasRect) return;
 
-    if (allProjectsData.projects.length === 0) {
-        const newProject = getDefaultProjectState();
-        allProjectsData.projects.push(newProject);
-        allProjectsData.activeProjectId = newProject.id;
-        localStorage.setItem('letterblack-projects', JSON.stringify(allProjectsData));
-    }
+    // Calculate positions relative to canvas viewport (scaled)
+    const startX = (fromRect.right - canvasRect.left) / scale;
+    const startY = (fromRect.top + fromRect.height / 2 - canvasRect.top) / scale;
+    const endX = (toRect.left - canvasRect.left) / scale;
+    const endY = (toRect.top + toRect.height / 2 - canvasRect.top) / scale;
 
-    const activeId = allProjectsData.activeProjectId;
-    let activeProject = allProjectsData.projects.find(p => p.id === activeId);
-
-    if (!activeProject) {
-        activeProject = allProjectsData.projects[0];
-        allProjectsData.activeProjectId = activeProject.id;
-        localStorage.setItem('letterblack-projects', JSON.stringify(allProjectsData));
-    }
-
-    projectState = activeProject;
+    const handleOffset = Math.max(50, Math.abs(endX - startX) * 0.4);
+    const d = `M ${startX} ${startY} C ${startX + handleOffset} ${startY}, ${endX - handleOffset} ${endY}, ${endX} ${endY}`;
+    path.setAttribute('d', d);
 };
 
-function main() {
-    const mainContent = document.getElementById('main-content');
-    const mainLayout = document.querySelector<HTMLElement>('.main-layout');
-    
-    const navItems = document.querySelectorAll<HTMLButtonElement>('.nav-item:not(.collapse-btn)');
-    const sidebar = document.querySelector<HTMLElement>('.sidebar');
-    const collapseBtn = document.querySelector<HTMLButtonElement>('.collapse-btn');
+const renderAssetsForNode = (node: NodeState) => {
+    const assetsContent = document.getElementById('generated-assets-content');
+    if (!assetsContent) return;
 
-    const propertiesSidebar = document.getElementById('properties-sidebar');
-    const collapsePropertiesBtn = document.querySelector<HTMLButtonElement>('.collapse-properties-btn');
-    const sidebarResizer = document.getElementById('sidebar-resizer');
+    const assets = node.assets || [];
 
-    const lightboxOverlay = document.getElementById('lightbox-overlay');
-    const lightboxImage = document.getElementById('lightbox-image') as HTMLImageElement;
-    const lightboxVideo = document.getElementById('lightbox-video') as HTMLVideoElement;
-    const lightboxAudio = document.getElementById('lightbox-audio') as HTMLAudioElement;
-    const lightboxClose = document.getElementById('lightbox-close');
-    const contextMenu = document.getElementById('custom-context-menu');
-    
-    const saveProjectBtn = document.getElementById('save-project-btn');
-    const loadProjectBtn = document.getElementById('load-project-btn');
-    const loadProjectInput = document.getElementById('load-project-input') as HTMLInputElement;
-    const focusModeBtn = document.getElementById('focus-mode-btn');
+    if (assets.length > 0) {
+        assetsContent.innerHTML = `
+             <div class="asset-controls">
+                 <select id="asset-filter" aria-label="Filter assets by type">
+                     <option value="all">All</option>
+                     <option value="images">Images</option>
+                     <option value="videos">Videos</option>
+                     <option value="audio">Audio</option>
+                 </select>
+             </div>
+            <div class="asset-grid">
+                ${assets.map(asset => {
+            const isVideo = asset.nodeType.startsWith('veo');
+            const isAudio = asset.nodeType === 'tts';
+            let mediaElement = '';
 
-    // --- Live Agent State ---
-    // FIX: Changed type from `LiveSession` to `any` since it's not an exported type.
-    let liveSession: any | null = null;
-    let inputAudioContext: AudioContext | null = null;
-    let outputAudioContext: AudioContext | null = null;
-    let scriptProcessor: ScriptProcessorNode | null = null;
-    let mediaStreamSource: MediaStreamAudioSourceNode | null = null;
-    let nextStartTime = 0;
-    const sources = new Set<AudioBufferSourceNode>();
+            if (isVideo) {
+                mediaElement = `<video src="${asset.thumbnail}" autoplay muted loop playsinline></video>`;
+            } else if (isAudio) {
+                mediaElement = `<audio src="${asset.thumbnail}" controls></audio>`;
+            } else {
+                mediaElement = `<img src="${asset.thumbnail}" alt="Generated asset thumbnail">`;
+            }
 
+            return `
+                    <div class="asset-thumbnail" data-asset-id="${asset.id}" data-node-id="${asset.nodeId}" data-node-type="${asset.nodeType}" role="button" tabindex="0" aria-label="Preview asset ${asset.id}" draggable="true">
+                        ${mediaElement}
+                        <div class="asset-overlay">
+                            <div class="asset-meta">
+                                <span class="chip">${modelRegistry[asset.nodeType]?.name || asset.nodeType}</span>
+                                ${asset.meta?.resolution ? `<span class="chip">${asset.meta.resolution}</span>` : ''}
+                                 ${asset.meta?.type ? `<span class="chip">${asset.meta.type}</span>` : ''}
+                            </div>
+                        </div>
+                    </div>
+                    `}).join('')}
+            </div>`;
+    } else {
+        assetsContent.innerHTML = `<div class="asset-grid-placeholder"><p>No assets generated yet.</p></div>`;
+    }
+};
 
-    if (!mainContent || !sidebar || !collapseBtn || !mainLayout || !propertiesSidebar || !collapsePropertiesBtn || !lightboxOverlay || !contextMenu || !sidebarResizer || !lightboxVideo || !lightboxAudio) {
-        console.error('Core UI elements not found. App cannot initialize.');
+const updatePropertiesPanel = (selectedNodes: NodeState[], allConnections: ConnectionState[]) => {
+    const panelGeneral = document.getElementById('panel-general');
+    const panelParameters = document.getElementById('panel-parameters');
+    const panelOutput = document.getElementById('panel-output');
+    const assetsContent = document.getElementById('generated-assets-content');
+    if (!panelGeneral || !panelParameters || !panelOutput || !assetsContent) return;
+
+    if (selectedNodes.length === 0) {
+        panelGeneral.innerHTML = `<p class="placeholder">Select a node to see its properties.</p>`;
+        panelParameters.innerHTML = `<p class="placeholder">Select a node to see its parameters.</p>`;
+        panelOutput.innerHTML = `<p class="placeholder">Node output will appear here.</p>`;
+        assetsContent.innerHTML = `<div class="asset-grid-placeholder"><p>Select a node to see its assets.</p></div>`;
         return;
     }
-    
-    const setView = (contentTitle: string) => {
-        // Clean up live session if navigating away
-        if (liveSession) stopLiveSession();
 
-        mainLayout.className = 'main-layout'; // Reset classes
-        const viewClass = `view-${contentTitle.toLowerCase().replace(/\s+/g, '-')}`;
-        mainLayout.classList.add(viewClass);
-        renderContent(contentTitle);
+    if (selectedNodes.length > 1) {
+        panelGeneral.innerHTML = `<p><strong>${selectedNodes.length} nodes selected</strong></p>`;
+        panelParameters.innerHTML = `<p class="placeholder">Multi-edit not available.</p>`;
+        panelOutput.innerHTML = `<p class="placeholder">Multi-edit not available.</p>`;
+        assetsContent.innerHTML = `<div class="asset-grid-placeholder"><p>Select a single node to see its assets.</p></div>`;
+        return;
     }
-    
-    const loadProject = (projectId: string) => {
-        const allProjectsData = getAllProjectsFromStorage();
-        const projectToLoad = allProjectsData.projects.find(p => p.id === projectId);
-        if (projectToLoad) {
-            allProjectsData.activeProjectId = projectId;
-            localStorage.setItem('letterblack-projects', JSON.stringify(allProjectsData));
-            stateManager.replaceState(projectToLoad);
-            setView('Generative Space');
-        } else {
-            console.error(`Project with ID ${projectId} not found.`);
-            alert(`Error: Could not load project.`);
+
+    const node = selectedNodes[0];
+    const nodeType = node.type;
+    const nodeModel = modelRegistry[nodeType] || { name: nodeType, generative: false };
+
+    panelGeneral.innerHTML = `<p><strong>Type:</strong> ${nodeModel.name}</p><p><strong>ID:</strong> ${node.id}</p>`;
+
+    let paramsHTML = '';
+    if (nodeType === 'prompt') {
+        paramsHTML = `<label for="prompt-text">Prompt Text:</label><textarea id="prompt-text" rows="4" style="width: 100%; margin-top: 8px;">${node.data.text || ''}</textarea>`;
+    } else if (nodeType.startsWith('veo')) {
+        paramsHTML = `<div id="veo-controls-placeholder"><div class="spinner"></div> Checking API Key...</div>`;
+        // This needs to be async, so we render a placeholder first and update it after the check
+        (async () => {
+            try {
+                await AI.Veo._checkApiKey(node.id, assetsContent);
+            } catch (error) {
+                console.error("API Key check failed:", error);
+                UI.Feedback.showToast("Failed to check API key status.", "error");
+                const placeholderEl = assetsContent.querySelector<HTMLElement>('#veo-controls-placeholder');
+                if(placeholderEl) placeholderEl.innerHTML = `<p class="error-message">Error checking API key status.</p>`;
+            }
+        })();
+    } else if (nodeModel.generative) {
+        paramsHTML = `<p>Settings for ${nodeModel.name}...</p><button id="generate-btn-${node.id}">Generate</button>`;
+    } else {
+        paramsHTML = `<p class="placeholder">No parameters for this node.</p>`;
+    }
+    panelParameters.innerHTML = paramsHTML;
+
+    // Attach listeners for interactive elements in the properties panel
+    if (nodeType === 'prompt') {
+        const promptTextArea = document.getElementById('prompt-text') as HTMLTextAreaElement;
+        promptTextArea?.addEventListener('input', () => {
+            const currentNode = projectState.nodes.find(n => n.id === node.id);
+            if (currentNode) {
+                currentNode.data.text = promptTextArea.value;
+                const nodeEl = document.querySelector<HTMLElement>(`#${node.id} .node-content`);
+                if (nodeEl) nodeEl.textContent = promptTextArea.value;
+                stateManager.setState({}); // Trigger a save and re-render of current state
+            }
+        });
+    } else if (nodeType !== 'veo3' && nodeType !== 'veo3_1' && nodeType !== 'veo_extend' && nodeModel.generative) {
+        document.getElementById(`generate-btn-${node.id}`)?.addEventListener('click', () => {
+            assetsContent.innerHTML = `<div class="asset-grid-loading"><div class="spinner"></div><p>Generating...</p></div>`;
+            stateManager.actions.generateAsset(node.id);
+        });
+    }
+
+    panelOutput.innerHTML = `<p class="placeholder">Node output will appear here after generation.</p>`;
+    renderAssetsForNode(node);
+};
+
+const renderGenerativeSpaceElements = (state: ProjectState, scale: number) => {
+    const viewport = document.getElementById('canvas-viewport');
+    const connectionsEl = document.getElementById('node-connections');
+    if (!viewport || !connectionsEl) return;
+
+    const existingNodeIds = Array.from(viewport.querySelectorAll<HTMLElement>('.node')).map(n => n.id);
+    const stateNodeIds = state.nodes.map(n => n.id);
+    const selectedNodes = state.nodes.filter(n => state.ui.selectedNodeIds.includes(n.id));
+
+    // Remove nodes that are no longer in state
+    existingNodeIds.filter(id => !stateNodeIds.includes(id)).forEach(id => {
+        document.getElementById(id)?.remove();
+    });
+
+    // Add/Update nodes
+    state.nodes.forEach(node => {
+        let nodeEl = document.getElementById(node.id) as HTMLElement;
+        if (!nodeEl) {
+            nodeEl = document.createElement('div');
+            nodeEl.className = 'node';
+            nodeEl.id = node.id;
+            nodeEl.dataset.nodeType = node.type;
+            nodeEl.tabIndex = -1;
+            nodeEl.setAttribute('aria-label', `${node.type} node`);
+            viewport.appendChild(nodeEl);
+            nodeEl.classList.add('node-pop-in');
+            nodeEl.addEventListener('animationend', () => nodeEl.classList.remove('node-pop-in'));
         }
-    };
+        // Set node positions based on unscaled values from state
+        nodeEl.style.top = `${node.top}px`;
+        nodeEl.style.left = `${node.left}px`;
+        nodeEl.innerHTML = `
+                <div class="node-header"><span>${node.label}</span></div>
+                <div class="node-content">${node.data.text || ''}</div>
+                ${node.type !== 'output' ? '<div class="node-connector output"></div>' : ''}
+                ${node.type !== 'prompt' ? '<div class="node-connector input"></div>' : ''}
+            `;
+        nodeEl.classList.toggle('selected', state.ui.selectedNodeIds.includes(node.id));
+    });
 
-    const handleWorkspaceClick = (e: MouseEvent) => {
-        const card = (e.currentTarget as HTMLElement).closest<HTMLElement>('.workspace-card');
-        const projectId = card?.dataset.workspaceId;
-        if (projectId) {
-            loadProject(projectId);
+    // Update connections
+    connectionsEl.innerHTML = '';
+    state.connections.forEach(conn => {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.id = conn.id;
+        path.classList.add('connection-flow');
+        path.classList.toggle('highlighted', state.ui.selectedNodeIds.includes(conn.from) || state.ui.selectedNodeIds.includes(conn.to));
+        connectionsEl.appendChild(path);
+        const fromNode = state.nodes.find(n => n.id === conn.from);
+        const toNode = state.nodes.find(n => n.id === conn.to);
+        if (fromNode && toNode) {
+            updateSvgPath(path, fromNode, toNode, scale);
         }
-    };
+    });
 
-    const renderWorkspaceGrid = (projects: ProjectState[]) => {
-        const gridContainer = document.getElementById('workspace-grid-container');
-        if (!gridContainer) return;
+    // Update properties panel
+    updatePropertiesPanel(selectedNodes, state.connections);
 
-        if (projects.length === 0) {
-            gridContainer.innerHTML = `<div class="empty-state"><p>No matching workspaces found.</p></div>`;
-            return;
-        }
-        
-        // Sort projects by last opened date
-        projects.sort((a, b) => b.lastOpened - a.lastOpened);
+    // Update timeline playhead
+    const playhead = document.getElementById('timeline-playhead');
+    if (playhead) playhead.style.left = `${state.ui.timeline.currentTime}px`;
 
-        const gridContent = `
+    // Update timeline tracks and clips
+    state.timeline.tracks.forEach(trackData => {
+        const trackEl = document.getElementById(`timeline-track-${trackData.id}`);
+        if (!trackEl) return;
+        trackEl.innerHTML = ''; // Clear existing clips
+        trackData.clips.forEach(clip => {
+            const clipEl = document.createElement('div');
+            clipEl.className = 'timeline-clip';
+            clipEl.id = clip.id;
+            clipEl.dataset.assetId = clip.assetId;
+            clipEl.dataset.nodeType = clip.nodeType;
+            clipEl.style.left = `${clip.start}px`;
+            clipEl.style.width = `${clip.duration}px`;
+            clipEl.textContent = `${modelRegistry[clip.nodeType]?.name || 'Clip'}`;
+            clipEl.tabIndex = 0;
+            clipEl.classList.toggle('selected', clip.id === state.ui.selectedClipId);
+
+            const resizerStart = document.createElement('div');
+            resizerStart.className = 'clip-resizer start';
+            const resizerEnd = document.createElement('div');
+            resizerEnd.className = 'clip-resizer end';
+            clipEl.appendChild(resizerStart);
+            clipEl.appendChild(resizerEnd);
+
+            trackEl.appendChild(clipEl);
+        });
+    });
+};
+
+const renderAppFromState = (state: ProjectState) => {
+    const generativeSpaceContainer = document.querySelector<HTMLElement>('.generative-space-container');
+    const projectTitle = document.getElementById('project-title');
+    const mainSidebar = document.getElementById('main-sidebar');
+    const propertiesSidebar = document.getElementById('properties-sidebar');
+
+    if (generativeSpaceContainer) {
+        generativeSpaceContainer.classList.toggle('timeline-active', state.ui.isTimelineActive);
+    }
+    if (projectTitle) projectTitle.textContent = state.name;
+
+    // Update sidebar collapsed state
+    if (mainSidebar) mainSidebar.classList.toggle('collapsed', !state.ui.sidebarOpen);
+    if (propertiesSidebar) propertiesSidebar.classList.toggle('collapsed', !state.ui.propertiesSidebarOpen);
+
+    // Re-render Generative Space specific elements if it's the active view
+    const mainLayout = document.querySelector<HTMLElement>('.main-layout');
+    if (mainLayout?.classList.contains('view-generative-space')) {
+        const viewport = document.getElementById('canvas-viewport');
+        const currentScale = parseFloat(viewport?.style.transform.match(/scale\(([^)]+)\)/)?.[1] || '1');
+        renderGenerativeSpaceElements(state, currentScale);
+    }
+};
+
+// ─── Content View Renderers ───
+const renderWorkspaceGrid = (projects: ProjectState[]) => {
+    const gridContainer = document.getElementById('workspace-grid-container');
+    if (!gridContainer) return;
+
+    if (projects.length === 0) {
+        gridContainer.innerHTML = `<div class="empty-state"><p>No matching workspaces found.</p></div>`;
+        return;
+    }
+
+    projects.sort((a, b) => b.lastOpened - a.lastOpened);
+
+    const gridContent = `
             <div class="workspace-grid">
                 ${projects.map(p => {
-                    const lastOpened = new Date(p.lastOpened).toLocaleString();
-                    return `
+        const lastOpened = new Date(p.lastOpened).toLocaleString();
+        return `
                     <div class="workspace-card" data-workspace-id="${p.id}" role="button" tabindex="0" aria-label="Open workspace: ${p.name}">
                         <div class="card-thumbnail"></div>
                         <div class="card-content">
@@ -845,19 +1112,22 @@ function main() {
                     </div>
                 `}).join('')}
             </div>`;
-        
-        gridContainer.innerHTML = gridContent;
 
-        document.querySelectorAll('.workspace-card').forEach(card => {
-            card.addEventListener('click', handleWorkspaceClick);
+    gridContainer.innerHTML = gridContent;
+
+    document.querySelectorAll('.workspace-card').forEach(card => {
+        card.addEventListener('click', (e) => {
+            const projectId = (e.currentTarget as HTMLElement).dataset.workspaceId;
+            if (projectId) loadProject(projectId);
         });
-    };
+    });
+};
 
-    const renderHomeContent = () => {
-        const headerTitle = document.querySelector<HTMLElement>('header .title');
-        if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
+const renderHomeContent = (mainContent: HTMLElement) => {
+    const headerTitle = document.querySelector<HTMLElement>('header .title');
+    if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
 
-        mainContent.innerHTML = `
+    mainContent.innerHTML = `
             <div class="workspace-header">
                 <div class="workspace-header-left">
                      <h1>All Workspaces</h1>
@@ -873,31 +1143,32 @@ function main() {
             </div>
             <div id="workspace-grid-container"></div>`;
 
-        const searchInput = document.getElementById('workspace-search') as HTMLInputElement;
-        const allProjects = getAllProjectsFromStorage().projects;
-        
-        renderWorkspaceGrid(allProjects);
-        
-        searchInput?.addEventListener('input', () => {
-            const query = searchInput.value.toLowerCase().trim();
-            const filtered = allProjects.filter(p => p.name.toLowerCase().includes(query));
-            renderWorkspaceGrid(filtered);
-        });
+    const searchInput = document.getElementById('workspace-search') as HTMLInputElement;
+    const allProjects = getAllProjectsFromStorage().projects;
 
-        document.getElementById('create-workspace-btn')?.addEventListener('click', () => {
-            const newProject = getDefaultProjectState();
-            const allProjectsData = getAllProjectsFromStorage();
-            allProjectsData.projects.push(newProject);
-            localStorage.setItem('letterblack-projects', JSON.stringify(allProjectsData));
-            loadProject(newProject.id);
-        });
-    };
-    
-    const renderGenerativeSpace = () => {
-        const headerTitle = document.querySelector<HTMLElement>('header .title');
-        if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
+    renderWorkspaceGrid(allProjects);
 
-        mainContent.innerHTML = `
+    searchInput?.addEventListener('input', () => {
+        const query = searchInput.value.toLowerCase().trim();
+        const filtered = allProjects.filter(p => p.name.toLowerCase().includes(query));
+        renderWorkspaceGrid(filtered);
+    });
+
+    document.getElementById('create-workspace-btn')?.addEventListener('click', () => {
+        const newProject = getDefaultProjectState();
+        const allProjectsData = getAllProjectsFromStorage();
+        allProjectsData.projects.push(newProject);
+        allProjectsData.activeProjectId = newProject.id;
+        localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
+        loadProject(newProject.id);
+    });
+};
+
+const renderGenerativeSpace = (mainContent: HTMLElement) => {
+    const headerTitle = document.querySelector<HTMLElement>('header .title');
+    if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
+
+    mainContent.innerHTML = `
             <div class="generative-space-container">
                 <div class="canvas-header">
                     <h3 id="project-title" title="Click to rename" tabindex="0">Untitled Project</h3>
@@ -938,26 +1209,27 @@ function main() {
                      <input id="prompt-input" type="text" placeholder="Ask Anything... (Press Enter to create a Prompt Node)" aria-label="Prompt console input" />
                 </div>
             </div>`;
-        
-        setupGenerativeSpaceListeners();
-        // Initial render from state
-        stateManager.emit();
-    };
 
-    const renderGallery = () => {
-        const headerTitle = document.querySelector<HTMLElement>('header .title');
-        if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
+    setupGenerativeSpaceEventHandlers();
+    // Initial render from state
+    stateManager.emit();
+};
 
-        const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem('gallery') || '[]');
+// FIX: Added 'elements' as a parameter to renderGallery
+const renderGallery = (mainContent: HTMLElement, elements: ReturnType<typeof getUIElements>) => {
+    const headerTitle = document.querySelector<HTMLElement>('header .title');
+    if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
 
-        let content;
-        if (galleryAssets.length === 0) {
-            content = `<div class="empty-state">
+    const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem(LOCAL_STORAGE_GALLERY_KEY) || '[]');
+
+    let content;
+    if (galleryAssets.length === 0) {
+        content = `<div class="empty-state">
                 <h1>Gallery</h1>
                 <p>Your saved assets will appear here. <br>Right-click an asset in the Generative Space and select "Send to Gallery".</p>
             </div>`;
-        } else {
-            content = `
+    } else {
+        content = `
                 <div class="gallery-container">
                     <h1>Gallery</h1>
                     <div class="gallery-grid">
@@ -976,12 +1248,28 @@ function main() {
                     </div>
                 </div>
             `;
-        }
-
-        mainContent.innerHTML = content;
     }
 
-    const renderLiveAgent = () => {
+    mainContent.innerHTML = content;
+    // FIX: Passed 'elements' to setupGalleryInteractions
+    setupGalleryInteractions(elements);
+};
+
+// ─── Live Agent Module ───
+const LiveAgent = {
+    // FIX: Changed type from `LiveSession` to `any` since it's not an exported type.
+    liveSession: null as any | null,
+    inputAudioContext: null as AudioContext | null,
+    outputAudioContext: null as AudioContext | null,
+    scriptProcessor: null as ScriptProcessorNode | null,
+    mediaStreamSource: null as MediaStreamAudioSourceNode | null,
+    nextStartTime: 0,
+    sources: new Set<AudioBufferSourceNode>(),
+    transcriptionEl: null as HTMLElement | null,
+    statusEl: null as HTMLElement | null,
+    buttonEl: null as HTMLElement | null,
+
+    render: (mainContent: HTMLElement) => {
         const headerTitle = document.querySelector<HTMLElement>('header .title');
         if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
 
@@ -996,104 +1284,102 @@ function main() {
                 <div id="live-transcription"><p><em>Transcription will appear here...</em></p></div>
             </div>
         `;
-        setupLiveAgentListeners();
-    };
+        LiveAgent.setupListeners();
+    },
 
-    const setupLiveAgentListeners = () => {
-        const button = document.getElementById('live-agent-button');
-        button?.addEventListener('click', () => {
-            if (liveSession) {
-                stopLiveSession();
+    setupListeners: () => {
+        LiveAgent.buttonEl = document.getElementById('live-agent-button');
+        LiveAgent.statusEl = document.getElementById('live-agent-status');
+        LiveAgent.transcriptionEl = document.getElementById('live-transcription');
+
+        LiveAgent.buttonEl?.addEventListener('click', () => {
+            if (LiveAgent.liveSession) {
+                LiveAgent.stop();
             } else {
-                startLiveSession();
+                LiveAgent.start();
             }
         });
-    };
+    },
 
-    const startLiveSession = async () => {
-        const statusEl = document.getElementById('live-agent-status');
-        const buttonEl = document.getElementById('live-agent-button');
-        const transcriptionEl = document.getElementById('live-transcription');
-
-        if (!statusEl || !buttonEl || !transcriptionEl) return;
+    start: async () => {
+        if (!LiveAgent.statusEl || !LiveAgent.buttonEl || !LiveAgent.transcriptionEl) return;
 
         try {
-            statusEl.textContent = 'Requesting mic...';
+            LiveAgent.statusEl.textContent = 'Requesting mic...';
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            
+
             const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-            
-            inputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-            outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
-            
+
+            LiveAgent.inputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
+            LiveAgent.outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
+
             const sessionPromise = ai.live.connect({
                 model: 'gemini-2.5-flash-native-audio-preview-09-2025',
                 callbacks: {
                     onopen: () => {
-                        statusEl.textContent = 'Connected';
-                        statusEl.className = 'connected';
-                        buttonEl.textContent = 'End Conversation';
-                        buttonEl.classList.add('active');
-                        transcriptionEl.innerHTML = '';
+                        if (!LiveAgent.statusEl || !LiveAgent.buttonEl || !LiveAgent.inputAudioContext || !LiveAgent.outputAudioContext) return;
+                        LiveAgent.statusEl.textContent = 'Connected';
+                        LiveAgent.statusEl.className = 'connected';
+                        LiveAgent.buttonEl.textContent = 'End Conversation';
+                        LiveAgent.buttonEl.classList.add('active');
+                        LiveAgent.transcriptionEl!.innerHTML = '';
 
-                        mediaStreamSource = inputAudioContext!.createMediaStreamSource(stream);
-                        scriptProcessor = inputAudioContext!.createScriptProcessor(4096, 1, 1);
-                        
-                        scriptProcessor.onaudioprocess = (audioProcessingEvent) => {
+                        LiveAgent.mediaStreamSource = LiveAgent.inputAudioContext.createMediaStreamSource(stream);
+                        LiveAgent.scriptProcessor = LiveAgent.inputAudioContext.createScriptProcessor(4096, 1, 1);
+
+                        LiveAgent.scriptProcessor.onaudioprocess = (audioProcessingEvent) => {
                             const inputData = audioProcessingEvent.inputBuffer.getChannelData(0);
-                            const pcmBlob = {
-                                data: encode(new Uint8Array(new Int16Array(inputData.map(x => x * 32768)).buffer)),
-                                mimeType: 'audio/pcm;rate=16000',
-                            };
+                            const pcmBlob = AudioUtils.createPcmBlob(inputData);
                             sessionPromise.then(session => session.sendRealtimeInput({ media: pcmBlob }));
                         };
-                        
-                        mediaStreamSource.connect(scriptProcessor);
-                        scriptProcessor.connect(inputAudioContext!.destination);
+
+                        LiveAgent.mediaStreamSource.connect(LiveAgent.scriptProcessor);
+                        LiveAgent.scriptProcessor.connect(LiveAgent.inputAudioContext.destination);
                     },
                     onmessage: async (message) => {
+                        if (!LiveAgent.outputAudioContext) return;
                         const base64Audio = message.serverContent?.modelTurn?.parts[0]?.inlineData.data;
                         if (base64Audio) {
-                            nextStartTime = Math.max(nextStartTime, outputAudioContext!.currentTime);
-                            const audioBuffer = await decodeAudioData(decode(base64Audio), outputAudioContext!, 24000, 1);
-                            const source = outputAudioContext!.createBufferSource();
+                            LiveAgent.nextStartTime = Math.max(LiveAgent.nextStartTime, LiveAgent.outputAudioContext.currentTime);
+                            const audioBuffer = await AudioUtils.decodePcmAudioData(AudioUtils.decodeBase64ToBytes(base64Audio), LiveAgent.outputAudioContext, 24000, 1);
+                            const source = LiveAgent.outputAudioContext.createBufferSource();
                             source.buffer = audioBuffer;
-                            source.connect(outputAudioContext!.destination);
-                            source.addEventListener('ended', () => sources.delete(source));
-                            source.start(nextStartTime);
-                            nextStartTime += audioBuffer.duration;
-                            sources.add(source);
+                            source.connect(LiveAgent.outputAudioContext.destination);
+                            source.addEventListener('ended', () => LiveAgent.sources.delete(source));
+                            source.start(LiveAgent.nextStartTime);
+                            LiveAgent.nextStartTime += audioBuffer.duration;
+                            LiveAgent.sources.add(source);
                         }
-                        
+
                         if (message.serverContent?.outputTranscription) {
                             const text = message.serverContent.outputTranscription.text;
-                             transcriptionEl.innerHTML += `<span class="agent-speech">${text}</span>`;
-                             transcriptionEl.scrollTop = transcriptionEl.scrollHeight;
+                            LiveAgent.transcriptionEl!.innerHTML += `<span class="agent-speech">${text}</span>`;
+                            LiveAgent.transcriptionEl!.scrollTop = LiveAgent.transcriptionEl!.scrollHeight;
                         }
                         if (message.serverContent?.inputTranscription) {
                             const text = message.serverContent.inputTranscription.text;
-                            transcriptionEl.innerHTML += `<span class="user-speech">${text}</span>`;
-                            transcriptionEl.scrollTop = transcriptionEl.scrollHeight;
+                            LiveAgent.transcriptionEl!.innerHTML += `<span class="user-speech">${text}</span>`;
+                            LiveAgent.transcriptionEl!.scrollTop = LiveAgent.transcriptionEl!.scrollHeight;
                         }
-                        if(message.serverContent?.turnComplete) {
-                            transcriptionEl.innerHTML += '<br>';
+                        if (message.serverContent?.turnComplete) {
+                            LiveAgent.transcriptionEl!.innerHTML += '<br>';
                         }
 
                         if (message.serverContent?.interrupted) {
-                            for (const source of sources.values()) {
+                            for (const source of LiveAgent.sources.values()) {
                                 source.stop();
-                                sources.delete(source);
+                                LiveAgent.sources.delete(source);
                             }
-                            nextStartTime = 0;
+                            LiveAgent.nextStartTime = 0;
                         }
                     },
                     onerror: (e) => {
                         console.error('Live session error:', e);
-                        showToast('Live session error.', 'error');
-                        stopLiveSession();
+                        UI.Feedback.showToast('Live session error.', 'error');
+                        LiveAgent.stop();
                     },
                     onclose: () => {
-                        stopLiveSession();
+                        LiveAgent.stop();
                     },
                 },
                 config: {
@@ -1104,835 +1390,175 @@ function main() {
                 }
             });
 
-            liveSession = await sessionPromise;
-            
+            LiveAgent.liveSession = await sessionPromise;
+
         } catch (error: any) {
             console.error('Failed to start live session:', error);
             let errorMessage = 'An unknown error occurred while starting the session.';
-            
-            // Check for specific error names from the MediaDevices API
+
             if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
                 errorMessage = 'No microphone found. Please connect a microphone and try again.';
             } else if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
                 errorMessage = 'Microphone access was denied. Please enable it in your browser settings.';
             } else if (error instanceof Error && error.message) {
-                // For other errors, use their message if available
                 errorMessage = `Could not start session: ${error.message}`;
             }
 
-            showToast(errorMessage, 'error');
-            if (statusEl) { // Check if statusEl is not null
-                statusEl.textContent = 'Error';
-                statusEl.className = 'error';
+            UI.Feedback.showToast(errorMessage, 'error');
+            if (LiveAgent.statusEl) {
+                LiveAgent.statusEl.textContent = 'Error';
+                LiveAgent.statusEl.className = 'error';
             }
         }
-    };
-    
-    const stopLiveSession = () => {
-        if (liveSession) {
-            liveSession.close();
-            liveSession = null;
+    },
+
+    stop: () => {
+        if (LiveAgent.liveSession) {
+            LiveAgent.liveSession.close();
+            LiveAgent.liveSession = null;
         }
-        if (scriptProcessor) {
-            scriptProcessor.disconnect();
-            scriptProcessor = null;
+        if (LiveAgent.scriptProcessor) {
+            LiveAgent.scriptProcessor.disconnect();
+            LiveAgent.scriptProcessor = null;
         }
-        if (mediaStreamSource) {
-            mediaStreamSource.disconnect();
-            mediaStreamSource = null;
+        if (LiveAgent.mediaStreamSource) {
+            LiveAgent.mediaStreamSource.disconnect();
+            LiveAgent.mediaStreamSource = null;
         }
-        if (inputAudioContext) {
-            inputAudioContext.close();
-            inputAudioContext = null;
+        if (LiveAgent.inputAudioContext) {
+            LiveAgent.inputAudioContext.close();
+            LiveAgent.inputAudioContext = null;
         }
-        if (outputAudioContext) {
-            outputAudioContext.close();
-            outputAudioContext = null;
+        if (LiveAgent.outputAudioContext) {
+            LiveAgent.outputAudioContext.close();
+            LiveAgent.outputAudioContext = null;
         }
-        for (const source of sources.values()) {
+        for (const source of LiveAgent.sources.values()) {
             source.stop();
         }
-        sources.clear();
-        nextStartTime = 0;
+        LiveAgent.sources.clear();
+        LiveAgent.nextStartTime = 0;
 
-        const statusEl = document.getElementById('live-agent-status');
-        const buttonEl = document.getElementById('live-agent-button');
-        if (statusEl) {
-            statusEl.textContent = 'Disconnected';
-            statusEl.className = '';
+        if (LiveAgent.statusEl) {
+            LiveAgent.statusEl.textContent = 'Disconnected';
+            LiveAgent.statusEl.className = '';
         }
-        if (buttonEl) {
-            buttonEl.textContent = 'Start Conversation';
-            buttonEl.classList.remove('active');
-        }
-    };
-
-
-    const renderAssetsForNode = (node: NodeState) => {
-        const assetsContent = document.getElementById('generated-assets-content');
-        if (!assetsContent) return;
-
-        const assets = node.assets || [];
-
-        if (assets.length > 0) {
-            assetsContent.innerHTML = `
-                 <div class="asset-controls">
-                     <select id="asset-filter" aria-label="Filter assets by type">
-                         <option value="all">All</option>
-                         <option value="images">Images</option>
-                         <option value="videos">Videos</option>
-                         <option value="audio">Audio</option>
-                     </select>
-                 </div>
-                <div class="asset-grid">
-                    ${assets.map(asset => {
-                        const isVideo = asset.nodeType.startsWith('veo');
-                        const isAudio = asset.nodeType === 'tts';
-                        let mediaElement = '';
-
-                        if (isVideo) {
-                            mediaElement = `<video src="${asset.thumbnail}" autoplay muted loop playsinline></video>`;
-                        } else if (isAudio) {
-                             mediaElement = `<audio src="${asset.thumbnail}" controls></audio>`;
-                        } else {
-                            mediaElement = `<img src="${asset.thumbnail}" alt="Generated asset thumbnail">`;
-                        }
-                        
-                        return `
-                        <div class="asset-thumbnail" data-asset-id="${asset.id}" data-node-id="${asset.nodeId}" data-node-type="${asset.nodeType}" role="button" tabindex="0" aria-label="Preview asset ${asset.id}" draggable="true">
-                            ${mediaElement}
-                            <div class="asset-overlay">
-                                <div class="asset-meta">
-                                    <span class="chip">${modelRegistry[asset.nodeType]?.name || asset.nodeType}</span>
-                                    ${asset.meta?.resolution ? `<span class="chip">${asset.meta.resolution}</span>` : ''}
-                                     ${asset.meta?.type ? `<span class="chip">${asset.meta.type}</span>` : ''}
-                                </div>
-                            </div>
-                        </div>
-                        `}).join('')}
-                </div>`;
-            document.querySelectorAll('.asset-thumbnail').forEach(thumb => {
-                const mediaEl = thumb.querySelector('img, video, audio') as HTMLImageElement | HTMLVideoElement | HTMLAudioElement;
-                if (!mediaEl) return;
-                const src = mediaEl.src;
-                const nodeType = (thumb as HTMLElement).dataset.nodeType || '';
-                thumb.addEventListener('dblclick', () => openLightbox(src, nodeType));
-                thumb.addEventListener('keydown', (e) => {
-                    if ((e as KeyboardEvent).key === 'Enter') openLightbox(src, nodeType);
-                });
-            });
-        } else {
-             assetsContent.innerHTML = `<div class="asset-grid-placeholder"><p>No assets generated yet.</p></div>`;
+        if (LiveAgent.buttonEl) {
+            LiveAgent.buttonEl.textContent = 'Start Conversation';
+            LiveAgent.buttonEl.classList.remove('active');
         }
     }
-    
-    const updatePropertiesPanel = (nodes: NodeState[]) => {
-        const panelGeneral = document.getElementById('panel-general');
-        const panelParameters = document.getElementById('panel-parameters');
-        const panelOutput = document.getElementById('panel-output');
-        const assetsContent = document.getElementById('generated-assets-content');
-        if (!panelGeneral || !panelParameters || !panelOutput || !assetsContent) return;
+};
 
-        if (nodes.length === 0) {
-            panelGeneral.innerHTML = `<p class="placeholder">Select a node to see its properties.</p>`;
-            panelParameters.innerHTML = `<p class="placeholder">Select a node to see its parameters.</p>`;
-            panelOutput.innerHTML = `<p class="placeholder">Node output will appear here.</p>`;
-            assetsContent.innerHTML = `<div class="asset-grid-placeholder"><p>Select a node to see its assets.</p></div>`;
-            return;
-        }
+// FIX: Added 'elements' as a parameter to renderContent
+const renderContent = (mainContent: HTMLElement, contentTitle: string, elements: ReturnType<typeof getUIElements>) => {
+    // Clean up live session if navigating away
+    if (contentTitle !== 'Live Agent' && LiveAgent.liveSession) LiveAgent.stop();
 
-        if (nodes.length > 1) {
-            panelGeneral.innerHTML = `<p><strong>${nodes.length} nodes selected</strong></p>`;
-            panelParameters.innerHTML = `<p class="placeholder">Multi-edit not available.</p>`;
-            panelOutput.innerHTML = `<p class="placeholder">Multi-edit not available.</p>`;
-            assetsContent.innerHTML = `<div class="asset-grid-placeholder"><p>Select a single node to see its assets.</p></div>`;
-            return;
-        }
+    const mainLayout = document.querySelector<HTMLElement>('.main-layout');
+    if (mainLayout) {
+        mainLayout.className = 'main-layout'; // Reset classes
+        const viewClass = `view-${contentTitle.toLowerCase().replace(/\s+/g, '-')}`;
+        mainLayout.classList.add(viewClass);
+    }
 
-        const node = nodes[0];
-        const nodeType = node.type;
-        const nodeModel = modelRegistry[nodeType] || { name: nodeType, generative: false };
-        
-        panelGeneral.innerHTML = `<p><strong>Type:</strong> ${nodeModel.name}</p><p><strong>ID:</strong> ${node.id}</p>`;
-        
-        let paramsHTML = '';
-        if (nodeType === 'prompt') {
-            paramsHTML = `<label for="prompt-text">Prompt Text:</label><textarea id="prompt-text" rows="4" style="width: 100%; margin-top: 8px;">${node.data.text || ''}</textarea>`;
-        } else if (nodeType === 'veo3' || nodeType === 'veo3_1' || nodeType === 'veo_extend') {
-            paramsHTML = `<div id="veo-controls-placeholder"><div class="spinner"></div> Checking API Key...</div>`;
-            
-            // This needs to be async, so we render a placeholder first and update it after the check
-            (async () => {
-                const hasKey = await (window as any).aistudio?.hasSelectedApiKey();
-                const placeholderEl = document.getElementById('veo-controls-placeholder');
-                if (!placeholderEl) return; 
+    if (contentTitle === 'Home') {
+        renderHomeContent(mainContent);
+    } else if (contentTitle === 'Generative Space') {
+        renderGenerativeSpace(mainContent);
+    } else if (contentTitle === 'Gallery') {
+        // FIX: Passed 'elements' to renderGallery
+        renderGallery(mainContent, elements);
+    } else if (contentTitle === 'Live Agent') {
+        LiveAgent.render(mainContent);
+    } else {
+        const headerTitle = document.querySelector<HTMLElement>('header .title');
+        if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
+        mainContent.innerHTML = `<h1>${contentTitle}</h1><p>Content for ${contentTitle} will appear here.</p>`;
+    }
+};
 
-                if (hasKey) {
-                    placeholderEl.innerHTML = `<button id="generate-btn">Generate Video</button>`;
-                    document.getElementById('generate-btn')?.addEventListener('click', () => {
-                        assetsContent.innerHTML = `<div class="asset-grid-loading"><div class="spinner"></div><p>Generating video...<br>This may take a few minutes.</p></div>`;
-                        stateManager.actions.generateAsset(node.id);
-                    });
-                } else {
-                    placeholderEl.innerHTML = `
-                        <div class="api-key-prompt">
-                            <p>Veo generation requires an API key with billing enabled. <a href="https://ai.google.dev/gemini-api/docs/billing" target="_blank" rel="noopener noreferrer">Learn more</a>.</p>
-                            <button id="select-api-key-btn">Select API Key</button>
-                        </div>
-                    `;
-                    document.getElementById('select-api-key-btn')?.addEventListener('click', async () => {
-                        await (window as any).aistudio?.openSelectKey();
-                        stateManager.emit(); // Re-render to show the generate button
-                    });
-                }
-            })();
-        } else if (nodeModel.generative) {
-            paramsHTML = `<p>Settings for ${nodeModel.name}...</p><button id="generate-btn">Generate</button>`;
-        } else {
-             paramsHTML = `<p class="placeholder">No parameters for this node.</p>`;
-        }
-        panelParameters.innerHTML = paramsHTML;
-        
-        if (nodeType === 'prompt') {
-            const promptTextArea = document.getElementById('prompt-text') as HTMLTextAreaElement;
-            promptTextArea.addEventListener('input', () => {
-                const currentNode = projectState.nodes.find(n => n.id === node.id);
-                if(currentNode) {
-                    currentNode.data.text = promptTextArea.value;
-                    const nodeEl = document.querySelector<HTMLElement>(`#${node.id} .node-content`);
-                    if(nodeEl) nodeEl.textContent = promptTextArea.value;
-                    stateManager.setState({});
-                }
-            });
-        } else if (nodeType !== 'veo3' && nodeType !== 'veo3_1' && nodeType !== 'veo_extend' && nodeModel.generative) { // Veo buttons are handled async
-            document.getElementById('generate-btn')?.addEventListener('click', () => {
-                assetsContent.innerHTML = `<div class="asset-grid-loading"><div class="spinner"></div><p>Generating...</p></div>`;
-                stateManager.actions.generateAsset(node.id);
-            });
-        }
-
-        panelOutput.innerHTML = `<p class="placeholder">Node output will appear here after generation.</p>`;
-        renderAssetsForNode(node);
-    };
-
-    const updateSvgPath = (path: SVGPathElement, fromNode: NodeState, toNode: NodeState) => {
-        const fromEl = document.getElementById(fromNode.id);
-        const toEl = document.getElementById(toNode.id);
-        if(!fromEl || !toEl) return;
-        
-        const startConnector = fromEl.querySelector<HTMLElement>('.node-connector.output');
-        const endConnector = toEl.querySelector<HTMLElement>('.node-connector.input');
-        if(!startConnector || !endConnector) return;
-
-        const startX = fromNode.left + fromEl.offsetWidth;
-        const startY = fromNode.top + fromEl.offsetHeight / 2;
-        const endX = toNode.left;
-        const endY = toNode.top + toEl.offsetHeight / 2;
-        
-        const handleOffset = Math.max(50, Math.abs(endX - startX) * 0.4);
-        const d = `M ${startX} ${startY} C ${startX + handleOffset} ${startY}, ${endX - handleOffset} ${endY}, ${endX} ${endY}`;
-        path.setAttribute('d', d);
-    };
-    
-    const throttle = (func: (...args: any[]) => void, limit: number) => {
-        let inThrottle: boolean;
-        return function(this: any, ...args: any[]) {
-            const context = this;
-            if (!inThrottle) {
-                func.apply(context, args);
-                inThrottle = true;
-                setTimeout(() => inThrottle = false, limit);
-            }
-        }
-    };
-
-    const setupGenerativeSpaceListeners = () => {
-        const promptInput = document.getElementById('prompt-input') as HTMLInputElement;
-        const canvas = document.getElementById('node-canvas');
-        const viewport = document.getElementById('canvas-viewport');
-        const connectionsEl = document.getElementById('node-connections');
-        const timelinePanel = document.getElementById('timeline-panel');
-        const toggleTimelineBtn = document.getElementById('toggle-timeline-btn');
-        const projectTitleEl = document.getElementById('project-title');
-        
-        if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn) return;
-
-        toggleTimelineBtn.addEventListener('click', () => {
-            stateManager.actions.toggleTimeline();
-        });
-
-        let scale = 1;
-        let panX = 0;
-        let panY = 0;
-        const MIN_SCALE = 0.2;
-        const MAX_SCALE = 2.0;
-        
-        const throttledRenderConnections = throttle(() => {
-            const state = stateManager.getState();
-            state.connections.forEach(conn => {
-                const path = document.querySelector<SVGPathElement>(`path[id="${conn.id}"]`);
-                const fromNode = state.nodes.find(n => n.id === conn.from);
-                const toNode = state.nodes.find(n => n.id === conn.to);
-                if(path && fromNode && toNode) {
-                    updateSvgPath(path, fromNode, toNode);
-                }
-            });
-        }, 33);
-
-        const updateCanvasTransform = () => {
-            if (!viewport) return;
-            viewport.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`;
-            throttledRenderConnections();
-        };
-
-        const zoom = (factor: number, centerX: number, centerY: number) => {
-            const worldX = (centerX - panX) / scale;
-            const worldY = (centerY - panY) / scale;
-            const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale * factor));
-            panX = centerX - worldX * newScale;
-            panY = centerY - worldY * newScale;
-            scale = newScale;
-            updateCanvasTransform();
-        };
-
-        canvas.addEventListener('wheel', (e: WheelEvent) => {
-            e.preventDefault();
-            const canvasRect = canvas.getBoundingClientRect();
-            const mouseX = e.clientX - canvasRect.left;
-            const mouseY = e.clientY - canvasRect.top;
-            const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
-            zoom(zoomFactor, mouseX, mouseY);
-        });
-
-        let isPanning = false;
-        let lastPanX: number, lastPanY: number;
-
-        canvas.addEventListener('mousedown', (e: MouseEvent) => {
-            if ((e.target as HTMLElement).closest('.node')) return;
-            if ((e.target as HTMLElement).closest('.canvas-toolbar')) return;
-            isPanning = true;
-            lastPanX = e.clientX;
-            lastPanY = e.clientY;
-            canvas.style.cursor = 'grabbing';
-        });
-        document.addEventListener('mousemove', (e: MouseEvent) => {
-            if (!isPanning) return;
-            const dx = e.clientX - lastPanX;
-            const dy = e.clientY - lastPanY;
-            panX += dx;
-            panY += dy;
-            lastPanX = e.clientX;
-            lastPanY = e.clientY;
-            updateCanvasTransform();
-        });
-        document.addEventListener('mouseup', () => {
-            if (isPanning) {
-                isPanning = false;
-                canvas.style.cursor = 'grab';
-            }
-        });
-        
-        document.getElementById('zoom-in-btn')?.addEventListener('click', () => zoom(1.2, canvas.clientWidth / 2, canvas.clientHeight / 2));
-        document.getElementById('zoom-out-btn')?.addEventListener('click', () => zoom(0.8, canvas.clientWidth / 2, canvas.clientHeight / 2));
-        document.getElementById('zoom-reset-btn')?.addEventListener('click', () => {
-            scale = 1; panX = 0; panY = 0;
-            updateCanvasTransform();
-        });
-
-        canvas.addEventListener('click', e => {
-            const targetNodeEl = (e.target as HTMLElement).closest<HTMLElement>('.node');
-            if (targetNodeEl) {
-                const currentSelected = stateManager.getState().ui.selectedNodeIds;
-                if (e.shiftKey) {
-                    if (currentSelected.includes(targetNodeEl.id)) {
-                        stateManager.actions.setSelectedNodes(currentSelected.filter(id => id !== targetNodeEl.id));
-                    } else {
-                        stateManager.actions.setSelectedNodes([...currentSelected, targetNodeEl.id]);
-                    }
-                } else {
-                    stateManager.actions.setSelectedNodes([targetNodeEl.id]);
-                }
-            } else {
-                if (!(e.target as HTMLElement).closest('.timeline-clip')) {
-                    stateManager.actions.setSelectedNodes([]);
-                }
-            }
-        });
-        
-        canvas.addEventListener('dragover', e => e.preventDefault());
-        canvas.addEventListener('drop', e => {
-            e.preventDefault();
-            const nodeType = e.dataTransfer?.getData('text/nodetype');
-            if (nodeType) {
-                const rect = canvas.getBoundingClientRect();
-                const left = (e.clientX - rect.left - panX) / scale;
-                const top = (e.clientY - rect.top - panY) / scale;
-                stateManager.actions.addNode(nodeType, top, left);
-            }
-        });
-        document.querySelectorAll('.node-item').forEach(item => {
-            item.setAttribute('draggable', 'true');
-            item.addEventListener('dragstart', (e: DragEvent) => {
-                e.dataTransfer?.setData('text/nodetype', (item as HTMLElement).dataset.nodeType || '');
-            });
-        });
-        
-        let activeNodeId: string | null = null;
-        let startNodeX: number, startNodeY: number, startMouseX: number, startMouseY: number;
-        
-        const onMouseMove = (e: MouseEvent) => {
-            if (!activeNodeId) return;
-            e.preventDefault();
-            const dx = (e.clientX - startMouseX) / scale;
-            const dy = (e.clientY - startMouseY) / scale;
-            
-            const activeNodeEl = document.getElementById(activeNodeId);
-            if(activeNodeEl) {
-                activeNodeEl.style.left = `${startNodeX + dx}px`;
-                activeNodeEl.style.top = `${startNodeY + dy}px`;
-                throttledRenderConnections();
-            }
-        };
-
-        const onMouseUp = () => {
-            if (activeNodeId) {
-                const activeNodeEl = document.getElementById(activeNodeId);
-                activeNodeEl?.classList.remove('dragging');
-                if (activeNodeEl) {
-                    stateManager.actions.updateNodePosition(activeNodeId, activeNodeEl.offsetTop, activeNodeEl.offsetLeft);
-                }
-            }
-            activeNodeId = null;
-            document.removeEventListener('mousemove', onMouseMove);
-            document.removeEventListener('mouseup', onMouseUp);
-        };
-
-        viewport.addEventListener('mousedown', (e: MouseEvent) => {
-            const targetNode = (e.target as HTMLElement).closest<HTMLElement>('.node');
-            if (!targetNode || (e.target as HTMLElement).classList.contains('node-connector')) return;
-            if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-            e.stopPropagation();
-            activeNodeId = targetNode.id;
-            targetNode.classList.add('dragging');
-            startNodeX = targetNode.offsetLeft;
-            startNodeY = targetNode.offsetTop;
-            startMouseX = e.clientX;
-            startMouseY = e.clientY;
-            document.addEventListener('mousemove', onMouseMove);
-            document.addEventListener('mouseup', onMouseUp);
-        });
-        
-        let linkPreviewPath: SVGPathElement | null = null;
-        let linkingFromNodeId: string | null = null;
-        viewport.addEventListener('mousedown', (e: MouseEvent) => {
-            const target = e.target as HTMLElement;
-            if (!target.classList.contains('node-connector') || !target.classList.contains('output')) return;
-
-            e.stopPropagation();
-            const fromNodeEl = target.closest<HTMLElement>('.node');
-            if (!fromNodeEl) return;
-            linkingFromNodeId = fromNodeEl.id;
-
-            linkPreviewPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            linkPreviewPath.classList.add('link-preview');
-            connectionsEl.appendChild(linkPreviewPath);
-
-            const startX = fromNodeEl.offsetLeft + fromNodeEl.offsetWidth;
-            const startY = fromNodeEl.offsetTop + fromNodeEl.offsetHeight / 2;
-
-            const onLinkingMove = (moveEvent: MouseEvent) => {
-                if (!linkPreviewPath) return;
-                const canvasRect = canvas.getBoundingClientRect();
-                const endX = (moveEvent.clientX - canvasRect.left - panX) / scale;
-                const endY = (moveEvent.clientY - canvasRect.top - panY) / scale;
-                const handleOffset = Math.max(50, Math.abs(endX - startX) * 0.4);
-                const d = `M ${startX} ${startY} C ${startX + handleOffset} ${startY}, ${endX - handleOffset} ${endY}, ${endX} ${endY}`;
-                linkPreviewPath.setAttribute('d', d);
-            };
-
-            const onLinkingUp = (upEvent: MouseEvent) => {
-                linkPreviewPath?.remove();
-                linkPreviewPath = null;
-                
-                const toConnector = (upEvent.target as HTMLElement).closest<HTMLElement>('.node-connector.input');
-                const toNodeEl = toConnector?.closest<HTMLElement>('.node');
-
-                if (linkingFromNodeId && toNodeEl) {
-                    stateManager.actions.addConnection(linkingFromNodeId, toNodeEl.id);
-                }
-                
-                linkingFromNodeId = null;
-                document.removeEventListener('mousemove', onLinkingMove);
-                document.removeEventListener('mouseup', onLinkingUp);
-            };
-
-            document.addEventListener('mousemove', onLinkingMove);
-            document.addEventListener('mouseup', onLinkingUp);
-        });
-
-        const setupTimelineListeners = () => {
-            const trackContainer = document.querySelector('.timeline-tracks');
-            const ruler = document.querySelector<HTMLElement>('.timeline-ruler');
-            const playhead = document.querySelector<HTMLElement>('#timeline-playhead');
-            if (!trackContainer || !ruler || !playhead) return;
-            
-            trackContainer.addEventListener('dragover', (e: DragEvent) => {
-                e.preventDefault();
-                (e.currentTarget as HTMLElement).classList.add('drag-over');
-            });
-            trackContainer.addEventListener('dragleave', (e: DragEvent) => {
-                (e.currentTarget as HTMLElement).classList.remove('drag-over');
-            });
-            trackContainer.addEventListener('drop', (e: DragEvent) => {
-                e.preventDefault();
-                (e.currentTarget as HTMLElement).classList.remove('drag-over');
-                const assetId = e.dataTransfer?.getData('text/plain');
-                const nodeType = e.dataTransfer?.getData('text/nodetype');
-                if (assetId && nodeType) {
-                    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                    const x = e.clientX - rect.left;
-                    stateManager.actions.addClipToTimeline(assetId, nodeType, 'V1', x);
-                }
-            });
-
-            let activeClip = { id: '', action: 'none', startX: 0, startLeft: 0, startWidth: 0 };
-            trackContainer.addEventListener('mousedown', (e: MouseEvent) => {
-                const target = e.target as HTMLElement;
-                const clipEl = target.closest<HTMLElement>('.timeline-clip');
-                if (!clipEl) {
-                    stateManager.actions.setSelectedClip(null);
-                    return;
-                };
-
-                e.stopPropagation();
-                stateManager.actions.setSelectedClip(clipEl.id);
-                
-                activeClip.id = clipEl.id;
-                activeClip.startX = e.clientX;
-                activeClip.startLeft = clipEl.offsetLeft;
-                activeClip.startWidth = clipEl.offsetWidth;
-
-                if (target.classList.contains('clip-resizer-start')) {
-                    activeClip.action = 'resize-start';
-                } else if (target.classList.contains('clip-resizer-end')) {
-                    activeClip.action = 'resize-end';
-                } else {
-                    activeClip.action = 'drag';
-                }
-
-                const onClipMouseMove = (moveEvent: MouseEvent) => {
-                    const dx = moveEvent.clientX - activeClip.startX;
-                    if (activeClip.action === 'drag') {
-                        clipEl.style.left = `${activeClip.startLeft + dx}px`;
-                    } else if (activeClip.action === 'resize-end') {
-                        clipEl.style.width = `${Math.max(20, activeClip.startWidth + dx)}px`;
-                    } else if (activeClip.action === 'resize-start') {
-                        clipEl.style.left = `${activeClip.startLeft + dx}px`;
-                        clipEl.style.width = `${Math.max(20, activeClip.startWidth - dx)}px`;
-                    }
-                };
-                const onClipMouseUp = () => {
-                    if (activeClip.action !== 'none' && activeClip.id) {
-                         stateManager.actions.updateClip(activeClip.id, {
-                            start: clipEl.offsetLeft,
-                            duration: clipEl.offsetWidth
-                         });
-                    }
-                    activeClip.id = '';
-                    activeClip.action = 'none';
-                    document.removeEventListener('mousemove', onClipMouseMove);
-                    document.removeEventListener('mouseup', onClipMouseUp);
-                };
-                
-                document.addEventListener('mousemove', onClipMouseMove);
-                document.addEventListener('mouseup', onClipMouseUp);
-            });
-
-            const dragPlayhead = (e: MouseEvent) => {
-                const rulerRect = ruler.getBoundingClientRect();
-                const newPos = Math.max(0, e.clientX - rulerRect.left);
-                stateManager.actions.setTimelinePlayhead(newPos);
-            };
-
-            const onPlayheadMouseUp = () => {
-                 document.removeEventListener('mousemove', dragPlayhead);
-                 document.removeEventListener('mouseup', onPlayheadMouseUp);
-            };
-            
-            playhead.addEventListener('mousedown', e => {
-                 e.preventDefault();
-                 document.addEventListener('mousemove', dragPlayhead);
-                 document.addEventListener('mouseup', onPlayheadMouseUp);
-            });
-             ruler.addEventListener('mousedown', e => {
-                 e.preventDefault();
-                 dragPlayhead(e);
-                 document.addEventListener('mousemove', dragPlayhead);
-                 document.addEventListener('mouseup', onPlayheadMouseUp);
-            });
-
-        };
-
-        if (timelinePanel) setupTimelineListeners();
-        
-        propertiesSidebar.addEventListener('dragstart', (e: DragEvent) => {
-            const target = e.target as HTMLElement;
-            if (target.classList.contains('asset-thumbnail')) {
-                target.classList.add('dragging');
-                e.dataTransfer?.setData('text/plain', target.dataset.assetId || '');
-                e.dataTransfer?.setData('text/nodetype', target.dataset.nodeType || '');
-            }
-        });
-        propertiesSidebar.addEventListener('dragend', (e: DragEvent) => {
-            (e.target as HTMLElement).classList.remove('dragging');
-        });
-
-        const showContextMenu = (e: MouseEvent, items: string) => {
-            e.preventDefault();
-            contextMenu.innerHTML = items;
-            const { innerWidth, innerHeight } = window;
-            const menuWidth = contextMenu.offsetWidth;
-            const menuHeight = contextMenu.offsetHeight;
-
-            let top = e.clientY;
-            let left = e.clientX;
-
-            if (e.clientX + menuWidth > innerWidth) left = innerWidth - menuWidth - 5;
-            if (e.clientY + menuHeight > innerHeight) top = innerHeight - menuHeight - 5;
-
-            contextMenu.style.top = `${top}px`;
-            contextMenu.style.left = `${left}px`;
-            
-            contextMenu.classList.remove('hidden');
-            (contextMenu.querySelector('[role="menuitem"]') as HTMLElement)?.focus();
-        };
-        const hideContextMenu = () => contextMenu.classList.add('hidden');
-        document.addEventListener('click', hideContextMenu);
-        
-        mainContent.addEventListener('contextmenu', (e: MouseEvent) => {
-            const target = e.target as HTMLElement;
-            const node = target.closest<HTMLElement>('.node');
-            const assetThumbnail = target.closest<HTMLElement>('.asset-thumbnail');
-            const isCanvas = target.id === 'node-canvas' || target.id === 'canvas-viewport' || target.id === 'node-connections';
-
-            if (node) {
-                const nodeId = node.id;
-                showContextMenu(e, `
-                    <button role="menuitem" class="context-menu-item" data-action="rename" data-id="${nodeId}">Rename</button>
-                    <button role="menuitem" class="context-menu-item" data-action="duplicate" data-id="${nodeId}">Duplicate</button>
-                    <div class="context-menu-separator" role="separator"></div>
-                    <button role="menuitem" class="context-menu-item" data-action="delete" data-id="${nodeId}">Delete Node</button>
-                `);
-            } else if (assetThumbnail) {
-                const assetId = assetThumbnail.dataset.assetId;
-                showContextMenu(e, `
-                    <button role="menuitem" class="context-menu-item" data-action="send-to-timeline" data-id="${assetId}">Send to Timeline</button>
-                    <button role="menuitem" class="context-menu-item" data-action="send-to-gallery" data-id="${assetId}">Send to Gallery</button>
-                    <div class="context-menu-separator" role="separator"></div>
-                    <button role="menuitem" class="context-menu-item" data-action="download" data-id="${assetId}">Download</button>
-                `);
-            } else if (isCanvas) {
-                 const worldX = (e.clientX - canvas.getBoundingClientRect().left - panX) / scale;
-                 const worldY = (e.clientY - canvas.getBoundingClientRect().top - panY) / scale;
-                showContextMenu(e, `
-                     <button role="menuitem" class="context-menu-item" data-action="add-node-prompt" data-x="${worldX}" data-y="${worldY}">Add Prompt Node</button>
-                     <button role="menuitem" class="context-menu-item" data-action="add-node-nanobanana" data-x="${worldX}" data-y="${worldY}">Add NanoBanana Node</button>
-                     <div class="context-menu-separator" role="separator"></div>
-                     <button role="menuitem" class="context-menu-item" data-action="reset-view">Reset View</button>
-                `);
-            }
-        });
-
-        contextMenu.addEventListener('click', e => {
-            const target = e.target as HTMLButtonElement;
-            if (target.classList.contains('context-menu-item')) {
-                const action = target.dataset.action;
-                const id = target.dataset.id;
-                
-                if (action === 'send-to-timeline' && id) {
-                    const assetEl = document.querySelector<HTMLElement>(`.asset-thumbnail[data-asset-id="${id}"]`);
-                    if (assetEl) stateManager.actions.addClipToTimeline(id, assetEl.dataset.nodeType || '');
-                } else if (action === 'send-to-gallery' && id) {
-                    stateManager.actions.addAssetToGallery(id);
-                } else if (action === 'delete' && id) {
-                    stateManager.actions.setSelectedNodes([id]); // Select node before deleting
-                    stateManager.actions.deleteSelectedNodes();
-                } else if (action === 'add-node-prompt') {
-                    stateManager.actions.addNode('prompt', Number(target.dataset.y), Number(target.dataset.x));
-                } else if (action === 'add-node-nanobanana') {
-                    stateManager.actions.addNode('nanobanana', Number(target.dataset.y), Number(target.dataset.x));
-                } else if (action === 'reset-view') {
-                    document.getElementById('zoom-reset-btn')?.click();
-                }
-
-                hideContextMenu();
-            }
-        });
-        
-        projectTitleEl?.addEventListener('click', () => {
-            const currentTitle = projectTitleEl.textContent || '';
-            const input = document.createElement('input');
-            input.type = 'text';
-            input.id = 'project-title-input';
-            input.value = currentTitle;
-
-            projectTitleEl.replaceWith(input);
-            input.focus();
-            input.select();
-            
-            const saveTitle = () => {
-                 const newTitle = input.value.trim();
-                 if (newTitle && newTitle !== currentTitle) {
-                    stateManager.actions.renameProject(newTitle);
-                 }
-                 // Re-render will replace input with h3
-                 stateManager.emit();
-            };
-
-            input.addEventListener('blur', saveTitle);
-            input.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') input.blur();
-                if (e.key === 'Escape') {
-                    input.value = currentTitle; // revert
-                    input.blur();
-                }
-            });
-        });
-
-        promptInput?.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && promptInput.value.trim() !== '') {
-                e.preventDefault();
-                stateManager.actions.addNode('prompt', 100, 100);
-                promptInput.value = '';
-            }
-        });
-
-        canvas.addEventListener('keydown', e => {
-            if(e.key === 'Delete' || e.key === 'Backspace') {
-                e.preventDefault();
-                stateManager.actions.deleteSelectedNodes();
-            }
-        });
-    };
-
-    const renderAppFromState = (state: ProjectState) => {
-        const viewport = document.getElementById('canvas-viewport');
-        const connectionsEl = document.getElementById('node-connections');
-        const generativeSpaceContainer = document.querySelector<HTMLElement>('.generative-space-container');
-
-        if (generativeSpaceContainer) {
-            generativeSpaceContainer.classList.toggle('timeline-active', state.ui.isTimelineActive);
-        }
-
-        if (!viewport || !connectionsEl) return;
-        
-        const projectTitle = document.getElementById('project-title');
-        if (projectTitle) projectTitle.textContent = state.name;
-        
-        const existingNodeIds = Array.from(viewport.querySelectorAll<HTMLElement>('.node')).map(n => n.id);
-        const stateNodeIds = state.nodes.map(n => n.id);
-        const selectedNodes = state.nodes.filter(n => state.ui.selectedNodeIds.includes(n.id));
-        
-        existingNodeIds.filter(id => !stateNodeIds.includes(id)).forEach(id => {
-            document.getElementById(id)?.remove();
-        });
-
-        state.nodes.forEach(node => {
-            let nodeEl = document.getElementById(node.id) as HTMLElement;
-            if (!nodeEl) {
-                nodeEl = document.createElement('div');
-                nodeEl.className = 'node';
-                nodeEl.id = node.id;
-                nodeEl.dataset.nodeType = node.type;
-                nodeEl.tabIndex = -1; // Not individually tabbable
-                nodeEl.setAttribute('aria-label', `${node.type} node`);
-                viewport.appendChild(nodeEl);
-                // Animation for new nodes
-                nodeEl.classList.add('node-pop-in');
-                nodeEl.addEventListener('animationend', () => nodeEl.classList.remove('node-pop-in'));
-            }
-            nodeEl.style.top = `${node.top}px`;
-            nodeEl.style.left = `${node.left}px`;
-            nodeEl.innerHTML = `
-                <div class="node-header"><span>${node.label}</span></div>
-                <div class="node-content">${node.data.text || ''}</div>
-                ${node.type !== 'output' ? '<div class="node-connector output"></div>' : ''}
-                ${node.type !== 'prompt' ? '<div class="node-connector input"></div>' : ''}
-            `;
-            nodeEl.classList.toggle('selected', state.ui.selectedNodeIds.includes(node.id));
-        });
-
-        connectionsEl.innerHTML = '';
-        state.connections.forEach(conn => {
-            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            path.id = conn.id;
-            path.classList.add('connection-flow');
-            path.classList.toggle('highlighted', state.ui.selectedNodeIds.includes(conn.from) || state.ui.selectedNodeIds.includes(conn.to));
-            connectionsEl.appendChild(path);
-            const fromNode = state.nodes.find(n => n.id === conn.from);
-            const toNode = state.nodes.find(n => n.id === conn.to);
-            if (fromNode && toNode) {
-                updateSvgPath(path, fromNode, toNode);
-            }
-        });
-        
-        updatePropertiesPanel(selectedNodes);
-        
-        const playhead = document.getElementById('timeline-playhead');
-        if (playhead) playhead.style.left = `${state.ui.timeline.currentTime}px`;
-
-        state.timeline.tracks.forEach(trackData => {
-            const trackEl = document.getElementById(`timeline-track-${trackData.id}`);
-            if(!trackEl) return;
-            trackEl.innerHTML = '';
-            trackData.clips.forEach(clip => {
-                const clipEl = document.createElement('div');
-                clipEl.className = 'timeline-clip';
-                clipEl.id = clip.id;
-                clipEl.dataset.assetId = clip.assetId;
-                clipEl.dataset.nodeType = clip.nodeType;
-                clipEl.style.left = `${clip.start}px`;
-                clipEl.style.width = `${clip.duration}px`;
-                clipEl.textContent = `${modelRegistry[clip.nodeType]?.name || 'Clip'}`;
-                clipEl.tabIndex = 0;
-                clipEl.classList.toggle('selected', clip.id === state.ui.selectedClipId);
-
-                const resizerStart = document.createElement('div');
-                resizerStart.className = 'clip-resizer start';
-                const resizerEnd = document.createElement('div');
-                resizerEnd.className = 'clip-resizer end';
-                clipEl.appendChild(resizerStart);
-                clipEl.appendChild(resizerEnd);
-
-                trackEl.appendChild(clipEl);
-            });
-        });
-    };
-
-    const renderContent = (contentTitle: string) => {
-        if (contentTitle === 'Home') {
-            renderHomeContent();
-        } else if (contentTitle === 'Generative Space') {
-            renderGenerativeSpace();
-        } else if (contentTitle === 'Gallery') {
-            renderGallery();
-        } else if (contentTitle === 'Live Agent') {
-            renderLiveAgent();
-        } else {
-            const headerTitle = document.querySelector<HTMLElement>('header .title');
-            if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
-            mainContent.innerHTML = `<h1>${contentTitle}</h1><p>Content for ${contentTitle} will appear here.</p>`;
+// ─── Utility Functions ───
+const throttle = (func: (...args: any[]) => void, limit: number) => {
+    let inThrottle: boolean;
+    return function (this: any, ...args: any[]) {
+        const context = this;
+        if (!inThrottle) {
+            func.apply(context, args);
+            inThrottle = true;
+            setTimeout(() => inThrottle = false, limit);
         }
     }
+};
+
+// ─── Event Handlers & UI Setup ───
+let _viewportScale = 1;
+let _viewportPanX = 0;
+let _viewportPanY = 0;
+const MIN_SCALE = 0.2;
+const MAX_SCALE = 2.0;
+
+const getUIElements = () => {
+    const mainContent = document.getElementById('main-content');
+    const mainLayout = document.querySelector<HTMLElement>('.main-layout');
+    const navItems = document.querySelectorAll<HTMLButtonElement>('.nav-item:not(.collapse-btn)');
+    const sidebar = document.querySelector<HTMLElement>('.sidebar');
+    const collapseBtn = document.querySelector<HTMLButtonElement>('.collapse-btn');
+    const propertiesSidebar = document.getElementById('properties-sidebar');
+    const collapsePropertiesBtn = document.querySelector<HTMLButtonElement>('.collapse-properties-btn');
+    const sidebarResizer = document.getElementById('sidebar-resizer');
+    const lightboxOverlay = document.getElementById('lightbox-overlay');
+    const lightboxImage = document.getElementById('lightbox-image') as HTMLImageElement;
+    const lightboxVideo = document.getElementById('lightbox-video') as HTMLVideoElement;
+    const lightboxAudio = document.getElementById('lightbox-audio') as HTMLAudioElement;
+    const lightboxClose = document.getElementById('lightbox-close');
+    const contextMenu = document.getElementById('custom-context-menu');
+    const saveProjectBtn = document.getElementById('save-project-btn');
+    const loadProjectBtn = document.getElementById('load-project-btn');
+    const loadProjectInput = document.getElementById('load-project-input') as HTMLInputElement;
+    const focusModeBtn = document.getElementById('focus-mode-btn');
+
+    if (!mainContent || !sidebar || !collapseBtn || !mainLayout || !propertiesSidebar || !collapsePropertiesBtn || !lightboxOverlay || !contextMenu || !sidebarResizer || !lightboxVideo || !lightboxAudio || !lightboxClose || !saveProjectBtn || !loadProjectBtn || !loadProjectInput || !focusModeBtn) {
+        console.error('Core UI elements not found. App cannot initialize.');
+        return null;
+    }
+    return {
+        mainContent, mainLayout, navItems, sidebar, collapseBtn,
+        propertiesSidebar, collapsePropertiesBtn, sidebarResizer,
+        lightboxOverlay, lightboxImage, lightboxVideo, lightboxAudio, lightboxClose,
+        contextMenu, saveProjectBtn, loadProjectBtn, loadProjectInput, focusModeBtn
+    };
+};
+
+const loadProject = (projectId: string) => {
+    const allProjectsData = getAllProjectsFromStorage();
+    const projectToLoad = allProjectsData.projects.find(p => p.id === projectId);
+    if (projectToLoad) {
+        allProjectsData.activeProjectId = projectId;
+        localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
+        stateManager.replaceState(projectToLoad);
+        // FIX: Get elements before calling renderContent
+        const elements = getUIElements();
+        if (elements) {
+            renderContent(elements.mainContent, 'Generative Space', elements);
+        }
+    } else {
+        console.error(`Project with ID ${projectId} not found.`);
+        alert(`Error: Could not load project.`);
+    }
+};
+
+const setupNavigationListeners = (elements: ReturnType<typeof getUIElements>) => {
+    if (!elements) return;
+    const { navItems, mainContent, sidebar, collapseBtn } = elements;
 
     const handleNavClick = (e: Event) => {
         const target = e.currentTarget as HTMLElement;
         const contentTitle = target.dataset.content || 'Page';
-        
+
         // If we are already in the correct view, don't re-render everything
         const currentViewClass = `view-${contentTitle.toLowerCase().replace(/\s+/g, '-')}`;
-        if(mainLayout.classList.contains(currentViewClass) && contentTitle !== 'Home') {
+        if (elements.mainLayout.classList.contains(currentViewClass) && contentTitle !== 'Home') {
             return;
         }
 
@@ -1942,104 +1568,57 @@ function main() {
         });
         target.classList.add('active');
         target.setAttribute('aria-current', 'page');
-        setView(contentTitle);
+        // FIX: Passed 'elements' to renderContent
+        renderContent(mainContent, contentTitle, elements);
     };
-    
-    let previouslyFocusedElement: HTMLElement | null;
-    const lightboxFocusTrap = (e: KeyboardEvent) => {
-        if (!lightboxOverlay) return;
-        const focusableElements = Array.from(lightboxOverlay.querySelectorAll<HTMLElement>(
-            'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-        ));
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        if (e.key === 'Tab') {
-            if (e.shiftKey) {
-                if (document.activeElement === firstElement) {
-                    lastElement.focus();
-                    e.preventDefault();
-                }
-            } else {
-                if (document.activeElement === lastElement) {
-                    firstElement.focus();
-                    e.preventDefault();
-                }
-            }
-        }
-    };
-    const openLightbox = (src: string, nodeType: string) => {
-        if (!lightboxOverlay || !lightboxImage || !lightboxVideo || !lightboxAudio) return;
-        previouslyFocusedElement = document.activeElement as HTMLElement;
-
-        lightboxImage.classList.add('hidden');
-        lightboxVideo.classList.add('hidden');
-        lightboxAudio.classList.add('hidden');
-
-        if (nodeType.startsWith('veo')) {
-            lightboxVideo.classList.remove('hidden');
-            lightboxVideo.src = src;
-            lightboxVideo.play();
-        } else if (nodeType === 'tts') {
-            lightboxAudio.classList.remove('hidden');
-            lightboxAudio.src = src;
-            lightboxAudio.play();
-        } else {
-            lightboxImage.classList.remove('hidden');
-            lightboxImage.src = src || "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 600'%3E%3Crect width='800' height='600' fill='%252525'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='30' fill='%252555'%3EAsset Preview%3C/text%3E%3C/svg%3E";
-        }
-
-        lightboxOverlay.classList.remove('hidden');
-        lightboxOverlay.addEventListener('keydown', lightboxFocusTrap);
-        lightboxClose?.focus();
-    };
-    const closeLightbox = () => {
-        if (!lightboxOverlay || !lightboxVideo || !lightboxAudio) return;
-        lightboxOverlay.classList.add('hidden');
-        lightboxOverlay.removeEventListener('keydown', lightboxFocusTrap);
-        
-        if (!lightboxVideo.paused) lightboxVideo.pause();
-        if (!lightboxAudio.paused) lightboxAudio.pause();
-        
-        lightboxVideo.src = ''; // Release resource
-        lightboxAudio.src = '';
-
-        previouslyFocusedElement?.focus();
-    };
-
 
     navItems.forEach(item => item.addEventListener('click', handleNavClick));
 
-    const setSidebarCollapsed = (isCollapsed: boolean) => {
-        if (!sidebar || !collapseBtn) return;
-        sidebar.classList.toggle('collapsed', isCollapsed);
-        collapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
-        localStorage.setItem('sidebar-collapsed', String(isCollapsed));
-    };
     collapseBtn.addEventListener('click', () => {
-        if (!sidebar) return;
-        setSidebarCollapsed(!sidebar.classList.contains('collapsed'));
+        stateManager.actions.setSidebarOpen(!sidebar.classList.contains('collapsed'));
     });
-    if (localStorage.getItem('sidebar-collapsed') === 'true') {
-        setSidebarCollapsed(true);
-    }
-    
-    const setPropertiesCollapsed = (isCollapsed: boolean) => {
-         if (!propertiesSidebar || !collapsePropertiesBtn) return;
-         propertiesSidebar.classList.toggle('collapsed', isCollapsed);
-         collapsePropertiesBtn.setAttribute('aria-expanded', String(!isCollapsed));
-         localStorage.setItem('properties-sidebar-collapsed', String(isCollapsed));
-    };
+};
+
+const setupPropertiesSidebarEventHandlers = (elements: ReturnType<typeof getUIElements>) => {
+    if (!elements) return;
+    const { propertiesSidebar, collapsePropertiesBtn, sidebarResizer, lightboxOverlay } = elements;
+
     collapsePropertiesBtn.addEventListener('click', () => {
-        if (!propertiesSidebar) return;
-        setPropertiesCollapsed(!propertiesSidebar.classList.contains('collapsed'));
+        stateManager.actions.setPropertiesSidebarOpen(!propertiesSidebar.classList.contains('collapsed'));
     });
-    if (localStorage.getItem('properties-sidebar-collapsed') === 'true') {
-        setPropertiesCollapsed(true);
-    }
-    
+
+    // Property panel tab logic
+    document.querySelectorAll('.properties-tab-btn').forEach(tabButton => {
+        tabButton.addEventListener('click', () => {
+            document.querySelectorAll('.properties-tab-btn').forEach(btn => {
+                btn.classList.remove('active');
+                btn.setAttribute('aria-selected', 'false');
+            });
+            tabButton.classList.add('active');
+            tabButton.setAttribute('aria-selected', 'true');
+
+            document.querySelectorAll('.properties-tab-panel').forEach(panel => {
+                panel.classList.add('hidden');
+            });
+            const targetPanelId = tabButton.getAttribute('aria-controls');
+            if (targetPanelId) {
+                document.getElementById(targetPanelId)?.classList.remove('hidden');
+            }
+        });
+    });
+
+    // Generated assets section collapse
+    const assetsSectionHeader = propertiesSidebar.querySelector('.assets-section .section-header');
+    const generatedAssetsContent = propertiesSidebar.querySelector('#generated-assets-content');
+    assetsSectionHeader?.addEventListener('click', () => {
+        const isExpanded = assetsSectionHeader.getAttribute('aria-expanded') === 'true';
+        assetsSectionHeader.setAttribute('aria-expanded', String(!isExpanded));
+        generatedAssetsContent?.classList.toggle('hidden', isExpanded);
+    });
+
     let isResizing = false;
     sidebarResizer.addEventListener('mousedown', (e: MouseEvent) => {
+        e.preventDefault();
         isResizing = true;
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
@@ -2062,12 +1641,555 @@ function main() {
         document.addEventListener('mouseup', onResizeEnd);
     });
 
-    lightboxClose?.addEventListener('click', closeLightbox);
-    lightboxOverlay?.addEventListener('click', (e) => {
-        if (e.target === lightboxOverlay) closeLightbox();
+    // Asset drag & drop from properties panel
+    propertiesSidebar.addEventListener('dragstart', (e: DragEvent) => {
+        const target = e.target as HTMLElement;
+        if (target.classList.contains('asset-thumbnail')) {
+            target.classList.add('dragging');
+            e.dataTransfer?.setData('text/plain', target.dataset.assetId || '');
+            e.dataTransfer?.setData('text/nodetype', target.dataset.nodeType || '');
+        }
     });
-    
-    saveProjectBtn?.addEventListener('click', () => {
+    propertiesSidebar.addEventListener('dragend', (e: DragEvent) => {
+        (e.target as HTMLElement).classList.remove('dragging');
+    });
+
+    // Asset filter (optional, not implemented in state)
+    document.getElementById('asset-filter')?.addEventListener('change', (e) => {
+        const filterValue = (e.target as HTMLSelectElement).value;
+        // Logic to filter assets based on filterValue
+        console.log("Filtering assets by:", filterValue);
+        // This would require a re-render of assetsForNode with filter applied
+    });
+};
+
+const setupGenerativeSpaceEventHandlers = () => {
+    const promptInput = document.getElementById('prompt-input') as HTMLInputElement;
+    const canvas = document.getElementById('node-canvas');
+    const viewport = document.getElementById('canvas-viewport');
+    const connectionsEl = document.getElementById('node-connections');
+    const timelinePanel = document.getElementById('timeline-panel');
+    const toggleTimelineBtn = document.getElementById('toggle-timeline-btn');
+    const projectTitleEl = document.getElementById('project-title');
+
+    if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn || !projectTitleEl || !promptInput) return;
+
+    toggleTimelineBtn.addEventListener('click', () => {
+        stateManager.actions.toggleTimeline();
+    });
+
+    // --- Canvas Zoom & Pan ---
+    const throttledRenderConnections = throttle(() => {
+        const state = stateManager.getState();
+        state.connections.forEach(conn => {
+            const path = document.querySelector<SVGPathElement>(`path[id="${conn.id}"]`);
+            const fromNode = state.nodes.find(n => n.id === conn.from);
+            const toNode = state.nodes.find(n => n.id === conn.to);
+            if (path && fromNode && toNode) {
+                updateSvgPath(path, fromNode, toNode, _viewportScale);
+            }
+        });
+    }, 33);
+
+    const updateCanvasTransform = () => {
+        viewport.style.transform = `translate3d(${_viewportPanX}px, ${_viewportPanY}px, 0) scale(${_viewportScale})`;
+        throttledRenderConnections();
+    };
+
+    const zoom = (factor: number, centerX: number, centerY: number) => {
+        const worldX = (centerX - _viewportPanX) / _viewportScale;
+        const worldY = (centerY - _viewportPanY) / _viewportScale;
+        const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, _viewportScale * factor));
+        _viewportPanX = centerX - worldX * newScale;
+        _viewportPanY = centerY - worldY * newScale;
+        _viewportScale = newScale;
+        updateCanvasTransform();
+    };
+
+    canvas.addEventListener('wheel', (e: WheelEvent) => {
+        e.preventDefault();
+        const canvasRect = canvas.getBoundingClientRect();
+        const mouseX = e.clientX - canvasRect.left;
+        const mouseY = e.clientY - canvasRect.top;
+        const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
+        zoom(zoomFactor, mouseX, mouseY);
+    });
+
+    let isPanning = false;
+    let lastPanX: number, lastPanY: number;
+
+    canvas.addEventListener('mousedown', (e: MouseEvent) => {
+        if ((e.target as HTMLElement).closest('.node')) return;
+        if ((e.target as HTMLElement).closest('.canvas-toolbar')) return;
+        if ((e.target as HTMLElement).closest('#timeline-panel')) return; // Don't pan if clicking timeline
+        isPanning = true;
+        lastPanX = e.clientX;
+        lastPanY = e.clientY;
+        canvas.style.cursor = 'grabbing';
+    });
+    document.addEventListener('mousemove', (e: MouseEvent) => {
+        if (!isPanning) return;
+        const dx = e.clientX - lastPanX;
+        const dy = e.clientY - lastPanY;
+        _viewportPanX += dx;
+        _viewportPanY += dy;
+        lastPanX = e.clientX;
+        lastPanY = e.clientY;
+        updateCanvasTransform();
+    });
+    document.addEventListener('mouseup', () => {
+        if (isPanning) {
+            isPanning = false;
+            canvas.style.cursor = 'grab';
+        }
+    });
+
+    document.getElementById('zoom-in-btn')?.addEventListener('click', () => zoom(1.2, canvas.clientWidth / 2, canvas.clientHeight / 2));
+    document.getElementById('zoom-out-btn')?.addEventListener('click', () => zoom(0.8, canvas.clientWidth / 2, canvas.clientHeight / 2));
+    document.getElementById('zoom-reset-btn')?.addEventListener('click', () => {
+        _viewportScale = 1; _viewportPanX = 0; _viewportPanY = 0;
+        updateCanvasTransform();
+    });
+
+    // --- Node Selection & Dragging ---
+    canvas.addEventListener('click', e => {
+        const targetNodeEl = (e.target as HTMLElement).closest<HTMLElement>('.node');
+        if (targetNodeEl) {
+            const currentSelected = stateManager.getState().ui.selectedNodeIds;
+            if (e.shiftKey) {
+                if (currentSelected.includes(targetNodeEl.id)) {
+                    stateManager.actions.setSelectedNodes(currentSelected.filter(id => id !== targetNodeEl.id));
+                } else {
+                    stateManager.actions.setSelectedNodes([...currentSelected, targetNodeEl.id]);
+                }
+            } else {
+                stateManager.actions.setSelectedNodes([targetNodeEl.id]);
+            }
+        } else {
+            if (!(e.target as HTMLElement).closest('.timeline-clip')) { // Deselect nodes if clicking outside node or clip
+                stateManager.actions.setSelectedNodes([]);
+            }
+        }
+    });
+
+    let activeNodeId: string | null = null;
+    let startNodeUnscaledX: number, startNodeUnscaledY: number; // Storing unscaled initial node positions
+    let startMouseX: number, startMouseY: number;
+
+    const onNodeMouseMove = (e: MouseEvent) => {
+        if (!activeNodeId) return;
+        e.preventDefault();
+        // Calculate mouse movement in scaled pixels relative to the original mouse down point
+        const currentMouseX = e.clientX;
+        const currentMouseY = e.clientY;
+
+        // Calculate the change in mouse position in unscaled canvas coordinates
+        const dx = (currentMouseX - startMouseX) / _viewportScale;
+        const dy = (currentMouseY - startMouseY) / _viewportScale;
+
+        const activeNodeEl = document.getElementById(activeNodeId);
+        if (activeNodeEl) {
+            // Apply the delta to the initial UNscaled node position and set the style
+            activeNodeEl.style.left = `${startNodeUnscaledX + dx}px`;
+            activeNodeEl.style.top = `${startNodeUnscaledY + dy}px`;
+            throttledRenderConnections();
+        }
+    };
+
+    const onNodeMouseUp = () => {
+        if (activeNodeId) {
+            const activeNodeEl = document.getElementById(activeNodeId);
+            activeNodeEl?.classList.remove('dragging');
+            if (activeNodeEl) {
+                // Get the final rendered position (which is scaled)
+                const finalLeftScaled = activeNodeEl.offsetLeft;
+                const finalTopScaled = activeNodeEl.offsetTop;
+
+                // Convert scaled positions back to unscaled canvas coordinates for state update
+                // FIX: Added activeNodeId as the first argument, which was missing.
+                stateManager.actions.updateNodePosition(
+                    activeNodeId,
+                    finalTopScaled / _viewportScale,
+                    finalLeftScaled / _viewportScale
+                );
+            }
+        }
+        activeNodeId = null;
+        document.removeEventListener('mousemove', onNodeMouseMove);
+        document.removeEventListener('mouseup', onNodeMouseUp);
+    };
+
+    viewport.addEventListener('mousedown', (e: MouseEvent) => {
+        const targetNode = (e.target as HTMLElement).closest<HTMLElement>('.node');
+        if (!targetNode || (e.target as HTMLElement).classList.contains('node-connector')) return;
+        if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+        e.stopPropagation();
+        activeNodeId = targetNode.id;
+        targetNode.classList.add('dragging');
+
+        // Store initial unscaled node positions
+        startNodeUnscaledX = targetNode.offsetLeft / _viewportScale;
+        startNodeUnscaledY = targetNode.offsetTop / _viewportScale;
+        
+        startMouseX = e.clientX;
+        startMouseY = e.clientY;
+        document.addEventListener('mousemove', onNodeMouseMove);
+        document.addEventListener('mouseup', onNodeMouseUp);
+    });
+
+    // --- Node Linking ---
+    let linkPreviewPath: SVGPathElement | null = null;
+    let linkingFromNodeId: string | null = null;
+    viewport.addEventListener('mousedown', (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        if (!target.classList.contains('node-connector') || !target.classList.contains('output')) return;
+
+        e.stopPropagation();
+        const fromNodeEl = target.closest<HTMLElement>('.node');
+        if (!fromNodeEl) return;
+        linkingFromNodeId = fromNodeEl.id;
+
+        linkPreviewPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        linkPreviewPath.classList.add('link-preview');
+        connectionsEl.appendChild(linkPreviewPath);
+
+        const fromRect = fromNodeEl.getBoundingClientRect();
+        const canvasRect = canvas.getBoundingClientRect();
+
+        // Calculate startX and startY in unscaled canvas coordinates
+        const startX = (fromRect.right - canvasRect.left) / _viewportScale;
+        const startY = (fromRect.top + fromRect.height / 2 - canvasRect.top) / _viewportScale;
+
+        const onLinkingMove = (moveEvent: MouseEvent) => {
+            if (!linkPreviewPath) return;
+            const endX = (moveEvent.clientX - canvasRect.left - _viewportPanX) / _viewportScale;
+            const endY = (moveEvent.clientY - canvasRect.top - _viewportPanY) / _viewportScale;
+            const handleOffset = Math.max(50, Math.abs(endX - startX) * 0.4);
+            const d = `M ${startX} ${startY} C ${startX + handleOffset} ${startY}, ${endX - handleOffset} ${endY}, ${endX} ${endY}`;
+            linkPreviewPath.setAttribute('d', d);
+        };
+
+        const onLinkingUp = (upEvent: MouseEvent) => {
+            linkPreviewPath?.remove();
+            linkPreviewPath = null;
+
+            const toConnector = (upEvent.target as HTMLElement).closest<HTMLElement>('.node-connector.input');
+            const toNodeEl = toConnector?.closest<HTMLElement>('.node');
+
+            if (linkingFromNodeId && toNodeEl) {
+                stateManager.actions.addConnection(linkingFromNodeId, toNodeEl.id);
+            }
+
+            linkingFromNodeId = null;
+            document.removeEventListener('mousemove', onLinkingMove);
+            document.removeEventListener('mouseup', onLinkingUp);
+        };
+
+        document.addEventListener('mousemove', onLinkingMove);
+        document.addEventListener('mouseup', onLinkingUp);
+    });
+
+    // --- Node Creation via Drag & Drop ---
+    canvas.addEventListener('dragover', e => e.preventDefault());
+    canvas.addEventListener('drop', e => {
+        e.preventDefault();
+        const nodeType = e.dataTransfer?.getData('text/nodetype');
+        if (nodeType) {
+            const rect = canvas.getBoundingClientRect();
+            // Calculate drop position in unscaled canvas coordinates
+            const left = (e.clientX - rect.left - _viewportPanX) / _viewportScale;
+            const top = (e.clientY - rect.top - _viewportPanY) / _viewportScale;
+            stateManager.actions.addNode(nodeType, top, left);
+        }
+    });
+    document.querySelectorAll('.node-item').forEach(item => {
+        item.setAttribute('draggable', 'true');
+        item.addEventListener('dragstart', (e: DragEvent) => {
+            e.dataTransfer?.setData('text/nodetype', (item as HTMLElement).dataset.nodeType || '');
+        });
+    });
+
+    // --- Timeline Interactions ---
+    const setupTimelineInteraction = () => {
+        const trackContainer = document.querySelector('.timeline-tracks');
+        const ruler = document.querySelector<HTMLElement>('.timeline-ruler');
+        const playhead = document.querySelector<HTMLElement>('#timeline-playhead');
+        if (!trackContainer || !ruler || !playhead) return;
+
+        trackContainer.addEventListener('dragover', (e: DragEvent) => {
+            e.preventDefault();
+            (e.currentTarget as HTMLElement).classList.add('drag-over');
+        });
+        trackContainer.addEventListener('dragleave', (e: DragEvent) => {
+            (e.currentTarget as HTMLElement).classList.remove('drag-over');
+        });
+        trackContainer.addEventListener('drop', (e: DragEvent) => {
+            e.preventDefault();
+            (e.currentTarget as HTMLElement).classList.remove('drag-over');
+            const assetId = e.dataTransfer?.getData('text/plain');
+            const nodeType = e.dataTransfer?.getData('text/nodetype');
+            if (assetId && nodeType) {
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                stateManager.actions.addClipToTimeline(assetId, nodeType, 'V1', x);
+            }
+        });
+
+        let activeClip = { id: '', action: 'none', startX: 0, startLeft: 0, startWidth: 0 };
+        trackContainer.addEventListener('mousedown', (e: MouseEvent) => {
+            const target = e.target as HTMLElement;
+            const clipEl = target.closest<HTMLElement>('.timeline-clip');
+            if (!clipEl) {
+                stateManager.actions.setSelectedClip(null);
+                return;
+            };
+
+            e.stopPropagation();
+            stateManager.actions.setSelectedClip(clipEl.id);
+
+            activeClip.id = clipEl.id;
+            activeClip.startX = e.clientX;
+            activeClip.startLeft = clipEl.offsetLeft;
+            activeClip.startWidth = clipEl.offsetWidth;
+
+            if (target.classList.contains('clip-resizer-start')) {
+                activeClip.action = 'resize-start';
+            } else if (target.classList.contains('clip-resizer-end')) {
+                activeClip.action = 'resize-end';
+            } else {
+                activeClip.action = 'drag';
+            }
+
+            const onClipMouseMove = (moveEvent: MouseEvent) => {
+                const dx = moveEvent.clientX - activeClip.startX;
+                if (activeClip.action === 'drag') {
+                    clipEl.style.left = `${activeClip.startLeft + dx}px`;
+                } else if (activeClip.action === 'resize-end') {
+                    clipEl.style.width = `${Math.max(20, activeClip.startWidth + dx)}px`;
+                } else if (activeClip.action === 'resize-start') {
+                    clipEl.style.left = `${activeClip.startLeft + dx}px`;
+                    clipEl.style.width = `${Math.max(20, activeClip.startWidth - dx)}px`;
+                }
+            };
+            const onClipMouseUp = () => {
+                if (activeClip.action !== 'none' && activeClip.id) {
+                    stateManager.actions.updateClip(activeClip.id, {
+                        start: clipEl.offsetLeft,
+                        duration: clipEl.offsetWidth
+                    });
+                }
+                activeClip.id = '';
+                activeClip.action = 'none';
+                document.removeEventListener('mousemove', onClipMouseMove);
+                document.removeEventListener('mouseup', onClipMouseUp);
+            };
+
+            document.addEventListener('mousemove', onClipMouseMove);
+            document.addEventListener('mouseup', onClipMouseUp);
+        });
+
+        const dragPlayhead = (e: MouseEvent) => {
+            const rulerRect = ruler.getBoundingClientRect();
+            const newPos = Math.max(0, e.clientX - rulerRect.left);
+            stateManager.actions.setTimelinePlayhead(newPos);
+        };
+
+        const onPlayheadMouseUp = () => {
+            document.removeEventListener('mousemove', dragPlayhead);
+            document.removeEventListener('mouseup', onPlayheadMouseUp);
+        };
+
+        playhead.addEventListener('mousedown', e => {
+            e.preventDefault();
+            document.addEventListener('mousemove', dragPlayhead);
+            document.addEventListener('mouseup', onPlayheadMouseUp);
+        });
+        ruler.addEventListener('mousedown', e => {
+            e.preventDefault();
+            dragPlayhead(e);
+            document.addEventListener('mousemove', dragPlayhead);
+            document.addEventListener('mouseup', onPlayheadMouseUp);
+        });
+    };
+    setupTimelineInteraction();
+
+    // --- Project Title Rename ---
+    projectTitleEl.addEventListener('click', () => {
+        const currentTitle = projectTitleEl.textContent || '';
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.id = 'project-title-input';
+        input.value = currentTitle;
+
+        projectTitleEl.replaceWith(input);
+        input.focus();
+        input.select();
+
+        const saveTitle = () => {
+            const newTitle = input.value.trim();
+            if (newTitle && newTitle !== currentTitle) {
+                stateManager.actions.renameProject(newTitle);
+            }
+            // Re-render will replace input with h3
+            stateManager.emit();
+        };
+
+        input.addEventListener('blur', saveTitle);
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') input.blur();
+            if (e.key === 'Escape') {
+                input.value = currentTitle; // revert
+                input.blur();
+            }
+        });
+    });
+
+    // --- Prompt Console Input ---
+    promptInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && promptInput.value.trim() !== '') {
+            e.preventDefault();
+            stateManager.actions.addNode('prompt', 100, 100); // Add at a default position
+            promptInput.value = '';
+        }
+    });
+
+    // --- Delete Key for Nodes ---
+    canvas.addEventListener('keydown', e => {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            stateManager.actions.deleteSelectedNodes();
+        }
+    });
+};
+
+// FIX: Added 'elements' as a parameter to setupGalleryInteractions
+const setupGalleryInteractions = (elements: ReturnType<typeof getUIElements>) => {
+    const galleryContainer = document.querySelector('.gallery-grid');
+    if (!galleryContainer) return;
+
+    galleryContainer.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement;
+        const galleryItem = target.closest<HTMLElement>('.gallery-item');
+        if (!galleryItem) return;
+
+        const assetId = galleryItem.dataset.assetId;
+        const nodeType = galleryItem.dataset.nodeType;
+
+        const state = stateManager.getState();
+        let asset: GalleryAsset | undefined;
+        for (const node of state.nodes) {
+            asset = node.assets.find(a => a.id === assetId);
+            if (asset) break;
+        }
+
+        if (!asset) {
+            // Check localStorage gallery directly if not found in current project's nodes
+            const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem(LOCAL_STORAGE_GALLERY_KEY) || '[]');
+            asset = galleryAssets.find(a => a.id === assetId);
+        }
+
+        if (asset) {
+            if (target.dataset.action === 'view') {
+                // FIX: Passed 'elements' as the third argument
+                openLightbox(asset.thumbnail, asset.nodeType, elements);
+            } else if (target.dataset.action === 'download') {
+                // Implement download logic for the asset
+                const link = document.createElement('a');
+                link.href = asset.thumbnail;
+                link.download = `letterblack_asset_${assetId}.${asset.nodeType.startsWith('veo') ? 'mp4' : (asset.nodeType === 'tts' ? 'wav' : 'png')}`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                UI.Feedback.showToast(`Downloading asset!`);
+            }
+        } else {
+            UI.Feedback.showToast('Asset not found for interaction.', 'error');
+        }
+    });
+};
+
+let previouslyFocusedElement: HTMLElement | null;
+const lightboxFocusTrap = (e: KeyboardEvent, elements: ReturnType<typeof getUIElements>) => {
+    if (!elements || !elements.lightboxOverlay) return;
+    const focusableElements = Array.from(elements.lightboxOverlay.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    ));
+    const firstElement = focusableElements[0];
+    const lastElement = focusableElements[focusableElements.length - 1];
+
+    if (e.key === 'Tab') {
+        if (e.shiftKey) {
+            if (document.activeElement === firstElement) {
+                lastElement.focus();
+                e.preventDefault();
+            }
+        } else {
+            if (document.activeElement === lastElement) {
+                firstElement.focus();
+                e.preventDefault();
+            }
+        }
+    }
+};
+
+const openLightbox = (src: string, nodeType: string, elements: ReturnType<typeof getUIElements>) => {
+    if (!elements) return;
+    const { lightboxOverlay, lightboxImage, lightboxVideo, lightboxAudio, lightboxClose } = elements;
+    previouslyFocusedElement = document.activeElement as HTMLElement;
+
+    lightboxImage.classList.add('hidden');
+    lightboxVideo.classList.add('hidden');
+    lightboxAudio.classList.add('hidden');
+
+    if (nodeType.startsWith('veo')) {
+        lightboxVideo.classList.remove('hidden');
+        lightboxVideo.src = src;
+        lightboxVideo.play();
+    } else if (nodeType === 'tts') {
+        lightboxAudio.classList.remove('hidden');
+        lightboxAudio.src = src;
+        lightboxAudio.play();
+    } else {
+        lightboxImage.classList.remove('hidden');
+        lightboxImage.src = src || "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 600'%3E%3Crect width='800' height='600' fill='%252525'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='30' fill='%252555'%3EAsset Preview%3C/text%3E%3C/svg%3E";
+    }
+
+    lightboxOverlay.classList.remove('hidden');
+    lightboxOverlay.addEventListener('keydown', (e) => lightboxFocusTrap(e, elements));
+    lightboxClose?.focus();
+};
+
+const closeLightbox = (elements: ReturnType<typeof getUIElements>) => {
+    if (!elements) return;
+    const { lightboxOverlay, lightboxVideo, lightboxAudio } = elements;
+    lightboxOverlay.classList.add('hidden');
+    lightboxOverlay.removeEventListener('keydown', (e) => lightboxFocusTrap(e, elements)); // Remove specific listener instance
+
+    if (!lightboxVideo.paused) lightboxVideo.pause();
+    if (!lightboxAudio.paused) lightboxAudio.pause();
+
+    lightboxVideo.src = ''; // Release resource
+    lightboxAudio.src = '';
+
+    previouslyFocusedElement?.focus();
+};
+
+const setupLightboxHandlers = (elements: ReturnType<typeof getUIElements>) => {
+    if (!elements) return;
+    const { lightboxClose, lightboxOverlay } = elements;
+
+    lightboxClose.addEventListener('click', () => closeLightbox(elements));
+    lightboxOverlay.addEventListener('click', (e) => {
+        if (e.target === lightboxOverlay) closeLightbox(elements);
+    });
+};
+
+const setupGlobalAppListeners = (elements: ReturnType<typeof getUIElements>) => {
+    if (!elements) return;
+    const { saveProjectBtn, loadProjectBtn, loadProjectInput, focusModeBtn, mainContent, lightboxOverlay, contextMenu } = elements;
+
+    saveProjectBtn.addEventListener('click', () => {
         const state = stateManager.getState();
         const stateString = JSON.stringify(state, null, 2);
         const blob = new Blob([stateString], { type: 'application/json' });
@@ -2077,13 +2199,14 @@ function main() {
         a.download = `${state.name.replace(/\s+/g, '_') || 'project'}.json`;
         a.click();
         URL.revokeObjectURL(url);
+        UI.Feedback.showToast('Project saved to file!', 'success');
     });
 
-    loadProjectBtn?.addEventListener('click', () => {
-        loadProjectInput?.click();
+    loadProjectBtn.addEventListener('click', () => {
+        loadProjectInput.click();
     });
 
-    loadProjectInput?.addEventListener('change', (e) => {
+    loadProjectInput.addEventListener('change', (e) => {
         const file = (e.target as HTMLInputElement).files?.[0];
         if (file) {
             const reader = new FileReader();
@@ -2099,16 +2222,20 @@ function main() {
                             allProjectsData.projects.push(newState);
                         }
                         allProjectsData.activeProjectId = newState.id;
-                        localStorage.setItem('letterblack-projects', JSON.stringify(allProjectsData));
+                        localStorage.setItem(LOCAL_STORAGE_PROJECTS_KEY, JSON.stringify(allProjectsData));
                         stateManager.replaceState(newState);
-                        setView('Generative Space');
+                        // FIX: Pass elements to renderContent
+                        renderContent(mainContent, 'Generative Space', elements);
+                        UI.Feedback.showToast('Project loaded successfully!', 'success');
 
                     } else {
                         alert('Error: Invalid project file format.');
+                        UI.Feedback.showToast('Invalid project file format.', 'error');
                     }
                 } catch (err) {
                     console.error('Failed to load project file:', err);
                     alert('Error: Could not parse the project file.');
+                    UI.Feedback.showToast('Could not parse the project file.', 'error');
                 }
             };
             reader.readAsText(file);
@@ -2116,12 +2243,12 @@ function main() {
         }
     });
 
-    focusModeBtn?.addEventListener('click', () => {
+    focusModeBtn.addEventListener('click', () => {
         const appContainer = document.getElementById('app-container');
         if (!appContainer) return;
 
         const isFocus = appContainer.classList.toggle('focus-mode');
-        
+
         const icon = focusModeBtn.querySelector('svg');
         const text = focusModeBtn.querySelector('span');
 
@@ -2138,30 +2265,168 @@ function main() {
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
-            if (!lightboxOverlay?.classList.contains('hidden')) closeLightbox();
-            if (!contextMenu?.classList.contains('hidden')) contextMenu?.classList.add('hidden');
+            if (!lightboxOverlay.classList.contains('hidden')) closeLightbox(elements);
+            if (!contextMenu.classList.contains('hidden')) contextMenu.classList.add('hidden');
         }
     });
+
+    // --- Context Menu ---
+    const showContextMenu = (e: MouseEvent, itemsHTML: string) => {
+        e.preventDefault();
+        contextMenu.innerHTML = itemsHTML;
+        const { innerWidth, innerHeight } = window;
+        const menuWidth = contextMenu.offsetWidth;
+        const menuHeight = contextMenu.offsetHeight;
+
+        let top = e.clientY;
+        let left = e.clientX;
+
+        if (e.clientX + menuWidth > innerWidth) left = innerWidth - menuWidth - 5;
+        if (e.clientY + menuHeight > innerHeight) top = innerHeight - menuHeight - 5;
+
+        contextMenu.style.top = `${top}px`;
+        contextMenu.style.left = `${left}px`;
+
+        contextMenu.classList.remove('hidden');
+        (contextMenu.querySelector('[role="menuitem"]') as HTMLElement)?.focus();
+    };
+    const hideContextMenu = () => contextMenu.classList.add('hidden');
+    document.addEventListener('click', hideContextMenu);
+
+    mainContent.addEventListener('contextmenu', (e: MouseEvent) => {
+        const target = e.target as HTMLElement;
+        const node = target.closest<HTMLElement>('.node');
+        const assetThumbnail = target.closest<HTMLElement>('.asset-thumbnail');
+        const isCanvas = target.id === 'node-canvas' || target.id === 'canvas-viewport' || target.id === 'node-connections';
+
+        if (node) {
+            const nodeId = node.id;
+            showContextMenu(e, `
+                <button role="menuitem" class="context-menu-item" data-action="rename" data-id="${nodeId}">Rename</button>
+                <button role="menuitem" class="context-menu-item" data-action="duplicate" data-id="${nodeId}">Duplicate</button>
+                <div class="context-menu-separator" role="separator"></div>
+                <button role="menuitem" class="context-menu-item" data-action="delete" data-id="${nodeId}">Delete Node</button>
+            `);
+        } else if (assetThumbnail) {
+            const assetId = assetThumbnail.dataset.assetId;
+            const nodeId = assetThumbnail.dataset.nodeId;
+            const nodeType = assetThumbnail.dataset.nodeType;
+
+            const currentProjectState = stateManager.getState();
+            const sourceNode = currentProjectState.nodes.find(n => n.id === nodeId);
+            const asset = sourceNode?.assets.find(a => a.id === assetId);
+
+            if (asset) {
+                showContextMenu(e, `
+                    <button role="menuitem" class="context-menu-item" data-action="send-to-timeline" data-asset-id="${assetId}" data-node-type="${nodeType}">Send to Timeline</button>
+                    <button role="menuitem" class="context-menu-item" data-action="send-to-gallery" data-asset-id="${assetId}" data-node-id="${nodeId}" data-node-type="${nodeType}">Send to Gallery</button>
+                    <div class="context-menu-separator" role="separator"></div>
+                    <button role="menuitem" class="context-menu-item" data-action="download" data-asset-id="${assetId}" data-node-type="${nodeType}">Download</button>
+                `);
+            }
+        } else if (isCanvas) {
+            const canvasEl = document.getElementById('node-canvas');
+            if (!canvasEl) return;
+            const worldX = (e.clientX - canvasEl.getBoundingClientRect().left - _viewportPanX) / _viewportScale;
+            const worldY = (e.clientY - canvasEl.getBoundingClientRect().top - _viewportPanY) / _viewportScale;
+            showContextMenu(e, `
+                     <button role="menuitem" class="context-menu-item" data-action="add-node-prompt" data-x="${worldX}" data-y="${worldY}">Add Prompt Node</button>
+                     <button role="menuitem" class="context-menu-item" data-action="add-node-nanobanana" data-x="${worldX}" data-y="${worldY}">Add NanoBanana Node</button>
+                     <div class="context-menu-separator" role="separator"></div>
+                     <button role="menuitem" class="context-menu-item" data-action="reset-view">Reset View</button>
+                `);
+        }
+    });
+
+    contextMenu.addEventListener('click', e => {
+        const target = e.target as HTMLButtonElement;
+        if (target.classList.contains('context-menu-item')) {
+            const action = target.dataset.action;
+            const assetId = target.dataset.assetId;
+            const nodeId = target.dataset.nodeId;
+            const nodeType = target.dataset.nodeType;
+            const coordX = target.dataset.x ? Number(target.dataset.x) : 0;
+            const coordY = target.dataset.y ? Number(target.dataset.y) : 0;
+
+            if (action === 'send-to-timeline' && assetId && nodeType) {
+                stateManager.actions.addClipToTimeline(assetId, nodeType);
+            } else if (action === 'send-to-gallery' && assetId && nodeId && nodeType) {
+                const state = stateManager.getState();
+                const sourceNode = state.nodes.find(n => n.id === nodeId);
+                const asset = sourceNode?.assets.find(a => a.id === assetId);
+                if (asset) stateManager.actions.addAssetToGallery(asset);
+                else UI.Feedback.showToast("Asset not found in current node for gallery.", "error");
+            } else if (action === 'download' && assetId && nodeType) {
+                const state = stateManager.getState();
+                let asset: GalleryAsset | undefined;
+                for (const node of state.nodes) {
+                    asset = node.assets.find(a => a.id === assetId);
+                    if (asset) break;
+                }
+                if (asset) {
+                    const link = document.createElement('a');
+                    link.href = asset.thumbnail;
+                    link.download = `letterblack_asset_${assetId}.${nodeType.startsWith('veo') ? 'mp4' : (nodeType === 'tts' ? 'wav' : 'png')}`;
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    UI.Feedback.showToast(`Downloading asset!`);
+                } else {
+                    UI.Feedback.showToast("Asset not found for download.", "error");
+                }
+            } else if (action === 'delete' && nodeId) {
+                stateManager.actions.setSelectedNodes([nodeId]); // Select node before deleting
+                stateManager.actions.deleteSelectedNodes();
+            } else if (action === 'add-node-prompt') {
+                stateManager.actions.addNode('prompt', coordY, coordX);
+            } else if (action === 'add-node-nanobanana') {
+                stateManager.actions.addNode('nanobanana', coordY, coordX);
+            } else if (action === 'reset-view') {
+                document.getElementById('zoom-reset-btn')?.click();
+            }
+
+            hideContextMenu();
+        }
+    });
+};
+
+function main() {
+    const elements = getUIElements();
+    if (!elements) return;
+
+    const { mainContent, sidebar, propertiesSidebar, collapseBtn, collapsePropertiesBtn } = elements;
+
+    // Apply initial sidebar states from localStorage
+    const isSidebarCollapsed = localStorage.getItem(LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY) === 'true';
+    sidebar.classList.toggle('collapsed', isSidebarCollapsed);
+    collapseBtn.setAttribute('aria-expanded', String(!isSidebarCollapsed));
+
+    const isPropertiesSidebarCollapsed = localStorage.getItem(LOCAL_STORAGE_PROPERTIES_SIDEBAR_COLLAPSED_KEY) === 'true';
+    propertiesSidebar.classList.toggle('collapsed', isPropertiesSidebarCollapsed);
+    collapsePropertiesBtn.setAttribute('aria-expanded', String(!isPropertiesSidebarCollapsed));
 
     loadInitialState();
     stateManager.subscribe(renderAppFromState);
 
-    // Load the active project view on startup
+    // Setup all event listeners
+    setupNavigationListeners(elements);
+    setupPropertiesSidebarEventHandlers(elements);
+    setupLightboxHandlers(elements);
+    setupGlobalAppListeners(elements);
+
+    // Initial content render based on active project
     const activeProject = stateManager.getState();
-    if(activeProject) {
-        // Decide whether to start on Home or Generative Space.
-        // Let's start on Home to show the project management aspect.
+    if (activeProject) {
         const homeNavButton = document.querySelector<HTMLButtonElement>('.nav-item[data-content="Home"]');
-        homeNavButton?.click();
+        homeNavButton?.click(); // Start on Home
     } else {
-         // Fallback if no active project is found (should not happen with new logic)
         const generativeSpaceNavButton = document.querySelector<HTMLButtonElement>('.nav-item[data-content="Generative Space"]');
-        generativeSpaceNavButton?.click();
+        generativeSpaceNavButton?.click(); // Fallback
     }
 }
 
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', main);
+    document.addEventListener('DOMContentLoaded', main);
 } else {
-  main();
+    main();
 }
