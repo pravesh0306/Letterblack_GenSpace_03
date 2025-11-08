@@ -1,5 +1,7 @@
 {
   "name": "LETTERBLACK_WEB_Gen",
   "description": "An empty app",
-  "requestFramePermissions": []
+  "requestFramePermissions": [
+    "microphone"
+  ]
 }

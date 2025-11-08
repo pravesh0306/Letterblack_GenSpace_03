@@ -2,6 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
+// FIX: The `LiveSession` type is not exported from "@google/genai". Removed it from the import.
 import { GoogleGenAI, Modality } from "@google/genai";
 
 // --- State Interfaces ---
@@ -120,6 +121,35 @@ function decode(base64: string): Uint8Array {
   }
   return bytes;
 }
+
+function encode(bytes: Uint8Array) {
+  let binary = '';
+  const len = bytes.byteLength;
+  for (let i = 0; i < len; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+async function decodeAudioData(
+  data: Uint8Array,
+  ctx: AudioContext,
+  sampleRate: number,
+  numChannels: number,
+): Promise<AudioBuffer> {
+  const dataInt16 = new Int16Array(data.buffer);
+  const frameCount = dataInt16.length / numChannels;
+  const buffer = ctx.createBuffer(numChannels, frameCount, sampleRate);
+
+  for (let channel = 0; channel < numChannels; channel++) {
+    const channelData = buffer.getChannelData(channel);
+    for (let i = 0; i < frameCount; i++) {
+      channelData[i] = dataInt16[i * numChannels + channel] / 32768.0;
+    }
+  }
+  return buffer;
+}
+
 
 function writeString(view: DataView, offset: number, string: string) {
     for (let i = 0; i < string.length; i++) {
@@ -733,6 +763,17 @@ function main() {
     const saveProjectBtn = document.getElementById('save-project-btn');
     const loadProjectBtn = document.getElementById('load-project-btn');
     const loadProjectInput = document.getElementById('load-project-input') as HTMLInputElement;
+    const focusModeBtn = document.getElementById('focus-mode-btn');
+
+    // --- Live Agent State ---
+    // FIX: Changed type from `LiveSession` to `any` since it's not an exported type.
+    let liveSession: any | null = null;
+    let inputAudioContext: AudioContext | null = null;
+    let outputAudioContext: AudioContext | null = null;
+    let scriptProcessor: ScriptProcessorNode | null = null;
+    let mediaStreamSource: MediaStreamAudioSourceNode | null = null;
+    let nextStartTime = 0;
+    const sources = new Set<AudioBufferSourceNode>();
 
 
     if (!mainContent || !sidebar || !collapseBtn || !mainLayout || !propertiesSidebar || !collapsePropertiesBtn || !lightboxOverlay || !contextMenu || !sidebarResizer || !lightboxVideo || !lightboxAudio) {
@@ -741,6 +782,9 @@ function main() {
     }
     
     const setView = (contentTitle: string) => {
+        // Clean up live session if navigating away
+        if (liveSession) stopLiveSession();
+
         mainLayout.className = 'main-layout'; // Reset classes
         const viewClass = `view-${contentTitle.toLowerCase().replace(/\s+/g, '-')}`;
         mainLayout.classList.add(viewClass);
@@ -863,7 +907,6 @@ function main() {
                 </div>
                 <div id="node-canvas" tabindex="0">
                      <div id="canvas-hint">Right-click to add a node, or drop one from the left sidebar.</div>
-                     <div id="cursor-glow"></div>
                      <div id="canvas-focus-overlay"></div>
                      <div class="canvas-toolbar">
                         <button id="zoom-in-btn" title="Zoom In" aria-label="Zoom In">+</button>
@@ -937,6 +980,193 @@ function main() {
 
         mainContent.innerHTML = content;
     }
+
+    const renderLiveAgent = () => {
+        const headerTitle = document.querySelector<HTMLElement>('header .title');
+        if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
+
+        mainContent.innerHTML = `
+            <div class="live-agent-container">
+                <h1>Live Conversational Agent</h1>
+                <div id="live-agent-visualizer">
+                    ${Array(32).fill(0).map(() => `<div class="visualizer-bar"></div>`).join('')}
+                </div>
+                <div id="live-agent-status">Ready to connect</div>
+                <button id="live-agent-button">Start Conversation</button>
+                <div id="live-transcription"><p><em>Transcription will appear here...</em></p></div>
+            </div>
+        `;
+        setupLiveAgentListeners();
+    };
+
+    const setupLiveAgentListeners = () => {
+        const button = document.getElementById('live-agent-button');
+        button?.addEventListener('click', () => {
+            if (liveSession) {
+                stopLiveSession();
+            } else {
+                startLiveSession();
+            }
+        });
+    };
+
+    const startLiveSession = async () => {
+        const statusEl = document.getElementById('live-agent-status');
+        const buttonEl = document.getElementById('live-agent-button');
+        const transcriptionEl = document.getElementById('live-transcription');
+
+        if (!statusEl || !buttonEl || !transcriptionEl) return;
+
+        try {
+            statusEl.textContent = 'Requesting mic...';
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            
+            const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+            
+            inputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
+            outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
+            
+            const sessionPromise = ai.live.connect({
+                model: 'gemini-2.5-flash-native-audio-preview-09-2025',
+                callbacks: {
+                    onopen: () => {
+                        statusEl.textContent = 'Connected';
+                        statusEl.className = 'connected';
+                        buttonEl.textContent = 'End Conversation';
+                        buttonEl.classList.add('active');
+                        transcriptionEl.innerHTML = '';
+
+                        mediaStreamSource = inputAudioContext!.createMediaStreamSource(stream);
+                        scriptProcessor = inputAudioContext!.createScriptProcessor(4096, 1, 1);
+                        
+                        scriptProcessor.onaudioprocess = (audioProcessingEvent) => {
+                            const inputData = audioProcessingEvent.inputBuffer.getChannelData(0);
+                            const pcmBlob = {
+                                data: encode(new Uint8Array(new Int16Array(inputData.map(x => x * 32768)).buffer)),
+                                mimeType: 'audio/pcm;rate=16000',
+                            };
+                            sessionPromise.then(session => session.sendRealtimeInput({ media: pcmBlob }));
+                        };
+                        
+                        mediaStreamSource.connect(scriptProcessor);
+                        scriptProcessor.connect(inputAudioContext!.destination);
+                    },
+                    onmessage: async (message) => {
+                        const base64Audio = message.serverContent?.modelTurn?.parts[0]?.inlineData.data;
+                        if (base64Audio) {
+                            nextStartTime = Math.max(nextStartTime, outputAudioContext!.currentTime);
+                            const audioBuffer = await decodeAudioData(decode(base64Audio), outputAudioContext!, 24000, 1);
+                            const source = outputAudioContext!.createBufferSource();
+                            source.buffer = audioBuffer;
+                            source.connect(outputAudioContext!.destination);
+                            source.addEventListener('ended', () => sources.delete(source));
+                            source.start(nextStartTime);
+                            nextStartTime += audioBuffer.duration;
+                            sources.add(source);
+                        }
+                        
+                        if (message.serverContent?.outputTranscription) {
+                            const text = message.serverContent.outputTranscription.text;
+                             transcriptionEl.innerHTML += `<span class="agent-speech">${text}</span>`;
+                             transcriptionEl.scrollTop = transcriptionEl.scrollHeight;
+                        }
+                        if (message.serverContent?.inputTranscription) {
+                            const text = message.serverContent.inputTranscription.text;
+                            transcriptionEl.innerHTML += `<span class="user-speech">${text}</span>`;
+                            transcriptionEl.scrollTop = transcriptionEl.scrollHeight;
+                        }
+                        if(message.serverContent?.turnComplete) {
+                            transcriptionEl.innerHTML += '<br>';
+                        }
+
+                        if (message.serverContent?.interrupted) {
+                            for (const source of sources.values()) {
+                                source.stop();
+                                sources.delete(source);
+                            }
+                            nextStartTime = 0;
+                        }
+                    },
+                    onerror: (e) => {
+                        console.error('Live session error:', e);
+                        showToast('Live session error.', 'error');
+                        stopLiveSession();
+                    },
+                    onclose: () => {
+                        stopLiveSession();
+                    },
+                },
+                config: {
+                    responseModalities: [Modality.AUDIO],
+                    outputAudioTranscription: {},
+                    inputAudioTranscription: {},
+                    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } } }
+                }
+            });
+
+            liveSession = await sessionPromise;
+            
+        } catch (error: any) {
+            console.error('Failed to start live session:', error);
+            let errorMessage = 'An unknown error occurred while starting the session.';
+            
+            // Check for specific error names from the MediaDevices API
+            if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
+                errorMessage = 'No microphone found. Please connect a microphone and try again.';
+            } else if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
+                errorMessage = 'Microphone access was denied. Please enable it in your browser settings.';
+            } else if (error instanceof Error && error.message) {
+                // For other errors, use their message if available
+                errorMessage = `Could not start session: ${error.message}`;
+            }
+
+            showToast(errorMessage, 'error');
+            if (statusEl) { // Check if statusEl is not null
+                statusEl.textContent = 'Error';
+                statusEl.className = 'error';
+            }
+        }
+    };
+    
+    const stopLiveSession = () => {
+        if (liveSession) {
+            liveSession.close();
+            liveSession = null;
+        }
+        if (scriptProcessor) {
+            scriptProcessor.disconnect();
+            scriptProcessor = null;
+        }
+        if (mediaStreamSource) {
+            mediaStreamSource.disconnect();
+            mediaStreamSource = null;
+        }
+        if (inputAudioContext) {
+            inputAudioContext.close();
+            inputAudioContext = null;
+        }
+        if (outputAudioContext) {
+            outputAudioContext.close();
+            outputAudioContext = null;
+        }
+        for (const source of sources.values()) {
+            source.stop();
+        }
+        sources.clear();
+        nextStartTime = 0;
+
+        const statusEl = document.getElementById('live-agent-status');
+        const buttonEl = document.getElementById('live-agent-button');
+        if (statusEl) {
+            statusEl.textContent = 'Disconnected';
+            statusEl.className = '';
+        }
+        if (buttonEl) {
+            buttonEl.textContent = 'Start Conversation';
+            buttonEl.classList.remove('active');
+        }
+    };
+
 
     const renderAssetsForNode = (node: NodeState) => {
         const assetsContent = document.getElementById('generated-assets-content');
@@ -1121,12 +1351,11 @@ function main() {
         const canvas = document.getElementById('node-canvas');
         const viewport = document.getElementById('canvas-viewport');
         const connectionsEl = document.getElementById('node-connections');
-        const cursorGlow = document.getElementById('cursor-glow');
         const timelinePanel = document.getElementById('timeline-panel');
         const toggleTimelineBtn = document.getElementById('toggle-timeline-btn');
         const projectTitleEl = document.getElementById('project-title');
         
-        if (!canvas || !viewport || !connectionsEl || !cursorGlow || !timelinePanel || !toggleTimelineBtn) return;
+        if (!canvas || !viewport || !connectionsEl || !timelinePanel || !toggleTimelineBtn) return;
 
         toggleTimelineBtn.addEventListener('click', () => {
             stateManager.actions.toggleTimeline();
@@ -1203,13 +1432,6 @@ function main() {
             }
         });
         
-        canvas.addEventListener('mousemove', (e: MouseEvent) => {
-            const canvasRect = canvas.getBoundingClientRect();
-            const x = e.clientX - canvasRect.left;
-            const y = e.clientY - canvasRect.top;
-            cursorGlow.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-        });
-
         document.getElementById('zoom-in-btn')?.addEventListener('click', () => zoom(1.2, canvas.clientWidth / 2, canvas.clientHeight / 2));
         document.getElementById('zoom-out-btn')?.addEventListener('click', () => zoom(0.8, canvas.clientWidth / 2, canvas.clientHeight / 2));
         document.getElementById('zoom-reset-btn')?.addEventListener('click', () => {
@@ -1695,6 +1917,8 @@ function main() {
             renderGenerativeSpace();
         } else if (contentTitle === 'Gallery') {
             renderGallery();
+        } else if (contentTitle === 'Live Agent') {
+            renderLiveAgent();
         } else {
             const headerTitle = document.querySelector<HTMLElement>('header .title');
             if (headerTitle) headerTitle.textContent = 'LETTERBLACK_GenEdit';
@@ -1889,6 +2113,26 @@ function main() {
             };
             reader.readAsText(file);
             (e.target as HTMLInputElement).value = '';
+        }
+    });
+
+    focusModeBtn?.addEventListener('click', () => {
+        const appContainer = document.getElementById('app-container');
+        if (!appContainer) return;
+
+        const isFocus = appContainer.classList.toggle('focus-mode');
+        
+        const icon = focusModeBtn.querySelector('svg');
+        const text = focusModeBtn.querySelector('span');
+
+        if (isFocus) {
+            focusModeBtn.title = "Exit Focus Mode";
+            if (text) text.textContent = 'Exit';
+            if (icon) icon.innerHTML = `<path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"></path>`;
+        } else {
+            focusModeBtn.title = "Enter Focus Mode";
+            if (text) text.textContent = 'Focus';
+            if (icon) icon.innerHTML = `<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path>`;
         }
     });
 
