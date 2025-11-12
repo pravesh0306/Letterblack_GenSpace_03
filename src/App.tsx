@@ -1,0 +1,574 @@
+import React, { useEffect, useState, useRef, useCallback } from 'react';
+import Header from './components/Header/Header';
+import Sidebar from './components/Sidebar/Sidebar';
+import NodeCanvas from './components/NodeCanvas/NodeCanvas';
+import RightPanel from './components/RightPanel/RightPanel';
+import WorkspaceSettings from './components/WorkspaceSettings/WorkspaceSettings';
+import Storyboard from './components/Storyboard/Storyboard';
+import Timeline from './components/Timeline/Timeline';
+import Gallery from './components/Gallery/Gallery';
+import LiveAgent from './components/LiveAgent/LiveAgent';
+import ContextMenu from './components/ContextMenu/ContextMenu'; // Although we're rendering it here, we might still use its structure
+
+// Import state management and event bus
+import { stateManager, UIState, AgentState, GalleryAsset, UI } from './core/stateManager';
+import Modal from './components/Modal/Modal';
+import { eventBus, ErrorEvent } from './core/eventBus';
+import { debounce } from './core/utils';
+
+const App: React.FC = () => {
+  const [uiState, setUiState] = useState<UIState>(stateManager.getUIState());
+  const [agentState, setAgentState] = useState<AgentState>(stateManager.getAgentState());
+  const [isSaved, setIsSaved] = useState(true);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [nodeToDelete, setNodeToDelete] = useState<string | null>(null);
+  const [isDeleteWithAssetsModalOpen, setIsDeleteWithAssetsModalOpen] = useState(false);
+  const [nodeToDeleteWithAssets, setNodeToDeleteWithAssets] = useState<{ nodeId: string; message: string } | null>(null);
+  const [isSystemLogsModalOpen, setIsSystemLogsModalOpen] = useState(false);
+
+  // Debounced save function
+  const debouncedSave = useCallback(debounce((state: UIState) => {
+    localStorage.setItem('LB_AutoSave', JSON.stringify(state));
+    setIsSaved(true);
+  }, 1500), []);
+
+  useEffect(() => {
+    const unsubscribe = stateManager.subscribe((newUiState, newAgentState) => {
+      setUiState(newUiState);
+      setAgentState(newAgentState);
+      setIsSaved(false);
+      debouncedSave(newUiState);
+    });
+
+    // Load existing project from localStorage
+    const autoSavedProject = localStorage.getItem('LB_AutoSave');
+    const manuallySavedProject = localStorage.getItem('LB_Project');
+
+    let projectToLoad = null;
+    let recoveryMessage = '';
+
+    if (autoSavedProject && manuallySavedProject && autoSavedProject !== manuallySavedProject) {
+      // Auto-save exists and is different from manual save
+      recoveryMessage = 'Recovered unsaved progress detected. Restore from auto-save?';
+      projectToLoad = autoSavedProject;
+    } else if (autoSavedProject && !manuallySavedProject) {
+      // Only auto-save exists
+      recoveryMessage = 'Auto-saved session detected. Restore?';
+      projectToLoad = autoSavedProject;
+    } else if (manuallySavedProject) {
+      // Only manual save exists or auto-save is same as manual save
+      projectToLoad = manuallySavedProject;
+    }
+
+    if (projectToLoad) {
+      if (window.confirm(recoveryMessage || 'Restore previous session?')) {
+        stateManager.setUIState(JSON.parse(projectToLoad));
+        UI.Feedback.showToast('Session restored.', 'success');
+      } else if (manuallySavedProject && projectToLoad !== manuallySavedProject) {
+        // If user declined auto-save, and a manual save exists and is different, load manual save
+        stateManager.setUIState(JSON.parse(manuallySavedProject));
+        UI.Feedback.showToast('Loaded manually saved project.', 'info');
+      }
+    }
+
+    // Initial setup for agent messages if chat history is empty
+    if (agentState.chatHistory.length === 0) {
+      stateManager.actions.addAgentMessage('agent', 'Hello! I am your Live Agent. How can I help you with your project today?', [
+        { label: 'Add New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
+        { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } },
+        { label: 'Workflow Tips', type: 'workflowTips' },
+      ]);
+    }
+
+    // Global UI Hooks
+    eventBus.on('nodeAdded', (data: { type: string }) => {
+      stateManager.actions.addAgentLog(`Node added: ${data.type}`);
+    });
+    eventBus.on('timelineUpdated', debounce((message: string) => {
+      stateManager.actions.addAgentLog(message);
+    }, 500));
+    eventBus.on('assetCreated', (data: { nodeId: string }) => {
+      stateManager.actions.addAgentLog(`Asset created for node: ${data.nodeId}`);
+    });
+    eventBus.on('exportStarted', () => {
+      stateManager.actions.addAgentLog('Export started...');
+    });
+    eventBus.on('exportFinished', () => {
+      stateManager.actions.addAgentLog('Export finished.');
+    });
+    eventBus.on('workspaceSettingsChanged', (settings: any) => {
+      const changedSettings = Object.keys(settings).map(key => `${key}: ${settings[key]}`).join(', ');
+      stateManager.actions.addAgentLog(`Workspace settings changed: ${changedSettings}`);
+    });
+
+    eventBus.on('agentLog', (message: string) => {
+      stateManager.actions.addAgentLog(message);
+    });
+    eventBus.on('timelineUpdate', (message: string) => {
+      stateManager.actions.addAgentLog(message);
+    });
+    eventBus.on('workspaceSettingChange', (message: string) => {
+      stateManager.actions.addAgentLog(message);
+    });
+    eventBus.on('error', (error: ErrorEvent) => {
+      // 1. Show toast
+      const toastType = (error.type === 'critical' || error.type === 'validation') ? 'error' : 'info';
+      UI.Feedback.showToast(error.message, toastType);
+
+      // 2. Log to agent
+      stateManager.actions.addAgentLog(`Error (${error.type}): ${error.message}`);
+
+      // 3. Log to console
+      console.error(`[${error.type}] ${error.message}`, error.context || '');
+
+      // 4. Add to stateManager errors
+      stateManager.actions.addError(error);
+    });
+
+    eventBus.on('confirmDeleteNodeWithAssets', (payload: { nodeId: string; message: string }) => {
+      setNodeToDeleteWithAssets(payload);
+      setIsDeleteWithAssetsModalOpen(true);
+    });
+
+    eventBus.on('toggleSystemLogsModal', () => {
+      setIsSystemLogsModalOpen(prevState => !prevState);
+    });
+
+    eventBus.on('projectExport', (message: string) => {
+      stateManager.actions.addAgentLog(message);
+      UI.Feedback.showToast(message, 'success'); // Now UI.Feedback is available globally
+      stateManager.actions.addAgentMessage('agent', 'Your project has been successfully exported. Would you like to do anything else?', [
+        { label: 'Start New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
+        { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } }
+      ]);
+    });
+
+
+    return () => {
+      unsubscribe();
+      eventBus.off('nodeAdded', () => {});
+      eventBus.off('timelineUpdated', () => {});
+      eventBus.off('assetCreated', () => {});
+      eventBus.off('exportStarted', () => {});
+      eventBus.off('exportFinished', () => {});
+      eventBus.off('workspaceSettingsChanged', () => {});
+      eventBus.off('agentLog', () => {}); // Clean up event bus listeners
+      eventBus.off('timelineUpdate', () => {});
+      eventBus.off('workspaceSettingChange', () => {});
+      eventBus.off('projectExport', () => {});
+      eventBus.off('error', () => {});
+      eventBus.off('confirmDeleteNodeWithAssets', () => {});
+    };
+  }, [debouncedSave, agentState.chatHistory.length]);
+
+  // Lightbox Functions
+  const openLightbox = useCallback((src: string, type: 'image' | 'video' | 'audio') => {
+    previouslyFocusedElement.current = document.activeElement as HTMLElement;
+    setLightboxContent({ src, type });
+    setShowLightbox(true);
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    setShowLightbox(false);
+    setLightboxContent(null);
+    previouslyFocusedElement.current?.focus();
+  }, []);
+
+  const lightboxFocusTrap = useCallback((e: KeyboardEvent) => {
+    if (!showLightbox) return;
+    const focusableElements = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '#lightbox-overlay button, #lightbox-overlay [href], #lightbox-overlay input, #lightbox-overlay select, #lightbox-overlay textarea, #lightbox-overlay [tabindex]:not([tabindex="-1"])'
+      )
+    );
+    const firstElement = focusableElements[0];
+    const lastElement = focusableElements[focusableElements.length - 1];
+
+    if (e.key === 'Tab') {
+      if (e.shiftKey) {
+        if (document.activeElement === firstElement) {
+          lastElement.focus();
+          e.preventDefault();
+        }
+      } else {
+        if (document.activeElement === lastElement) {
+          firstElement.focus();
+          e.preventDefault();
+        }
+      }
+    }
+  }, [showLightbox]);
+
+  // Context Menu Functions
+  const showContextMenu = useCallback((e: React.MouseEvent, items: { label: string; action: string; payload?: any }[]) => {
+    e.preventDefault();
+    setShowContextMenu(true);
+    setContextMenuItems(items);
+
+    const { innerWidth, innerHeight } = window;
+    // Estimate menu size for positioning (can be made more accurate with useRef)
+    const menuWidth = 200; // Approximate
+    const menuHeight = items.length * 30 + 20; // Approximate
+
+    let x = e.clientX;
+    let y = e.clientY;
+
+    if (e.clientX + menuWidth > innerWidth) x = innerWidth - menuWidth - 5;
+    if (e.clientY + menuHeight > innerHeight) y = innerHeight - menuHeight - 5;
+
+    setContextMenuPosition({ x, y });
+  }, []);
+
+  const hideContextMenu = useCallback(() => {
+    setShowContextMenu(false);
+    setContextMenuItems([]);
+  }, []);
+
+  const handleContextMenuItemClick = useCallback((action: string, payload: any) => {
+    hideContextMenu();
+    switch (action) {
+      case 'download-gallery-asset':
+        const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem('gallery') || '[]');
+        const asset = galleryAssets.find(a => a.id === payload.assetId);
+
+        if (asset) {
+          const link = document.createElement('a');
+          link.href = asset.thumbnail;
+          link.download = `letterblack_gallery_asset_${asset.id}.${asset.originalMimeType?.split('/')[1] || 'bin'}`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          UI.Feedback.showToast(`Downloading gallery asset!`);
+          eventBus.emit('agentLog', `Gallery asset '${asset.id}' downloaded.`);
+        } else {
+          UI.Feedback.showToast("Asset not found for download.", "error");
+          eventBus.emit('agentLog', `Attempted to download unknown asset '${payload.assetId}'.`);
+        }
+        break;
+      case 'add-node':
+        stateManager.actions.addNode({
+          id: `node-${Date.now()}`,
+          type: payload.type,
+          x: 150,
+          y: 150,
+          properties: { promptText: 'New Prompt' },
+        });
+        break;
+      case 'delete-node':
+        setNodeToDelete(payload.nodeId);
+        setIsDeleteModalOpen(true);
+        break;
+      case 'duplicate-node':
+        stateManager.actions.duplicateNode(payload.nodeId);
+        break;
+      case 'rename-asset':
+        const newName = prompt('Enter new name for the asset:');
+        if (newName) {
+          const node = uiState.nodes.find(n => n.assets?.some(a => a.id === payload.assetId));
+          if (node) {
+            const newAssets = node.assets?.map(a => a.id === payload.assetId ? { ...a, name: newName } : a);
+            stateManager.actions.updateNode(node.id, { assets: newAssets });
+          }
+        }
+        break;
+      case 'delete-asset':
+        const node = uiState.nodes.find(n => n.assets?.some(a => a.id === payload.assetId));
+        if (node) {
+          const newAssets = node.assets?.filter(a => a.id !== payload.assetId);
+          stateManager.actions.updateNode(node.id, { assets: newAssets });
+        }
+        break;
+      case 'reset-view':
+        stateManager.actions.setCanvasOffset({ x: 0, y: 0 });
+        stateManager.actions.setCanvasScale(1);
+        break;
+      default:
+        break;
+    }
+  }, [hideContextMenu, uiState.nodes]);
+
+  // Global Event Listeners for Escape key and Context Menu
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showLightbox) {
+          closeLightbox();
+        }
+        if (isContextMenuVisible) {
+          hideContextMenu();
+        }
+      }
+      if (e.ctrlKey && e.key === "'") {
+        stateManager.actions.toggleAgentPanelOpen();
+      }
+    };
+
+    const handleClickOutside = () => {
+      if (isContextMenuVisible) {
+        hideContextMenu();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('click', handleClickOutside);
+    document.addEventListener('keydown', lightboxFocusTrap); // For lightbox focus trap
+
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('click', handleClickOutside);
+      document.removeEventListener('keydown', lightboxFocusTrap);
+    };
+  }, [showLightbox, showContextMenu, closeLightbox, hideContextMenu, lightboxFocusTrap]);
+
+  // Agent Panel Resizing logic
+  const [isResizing, setIsResizing] = useState(false);
+  const [initialPanelWidth, setInitialPanelWidth] = useState(0);
+  const [initialMouseX, setInitialMouseX] = useState(0);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizing(true);
+    setInitialMouseX(e.clientX);
+    setInitialPanelWidth(uiState.agentPanelWidth);
+    document.body.classList.add('resizing-agent-panel');
+  };
+
+  const handleMouseMove = useCallback((e: MouseEvent) => {
+    if (!isResizing) return;
+    const dx = initialMouseX - e.clientX;
+    const newWidth = initialPanelWidth + dx;
+    stateManager.actions.setAgentPanelWidth(newWidth);
+  }, [isResizing, initialMouseX, initialPanelWidth]);
+
+  const handleMouseUp = useCallback(() => {
+    if (isResizing) {
+      setIsResizing(false);
+      document.body.classList.remove('resizing-agent-panel');
+    }
+  }, [isResizing]);
+
+  useEffect(() => {
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [handleMouseMove, handleMouseUp]);
+
+
+  // Determine which main content to display based on currentWorkspaceContext
+  const renderMainContent = () => {
+    switch (uiState.currentWorkspaceContext) {
+      case 'Home':
+        return (
+          <div className="simple-welcome-container">
+            <h1>Welcome to LETTERBLACK GenEdit</h1>
+            <p>Start creating by engaging with the Live Agent or managing your Gallery.</p>
+            <div className="welcome-actions">
+              <button id="go-to-live-agent-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Live Agent' })}>
+                <svg className="icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
+                <span>Try Live Agent</span>
+              </button>
+              <button id="go-to-gallery-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Gallery' })}>
+                <svg className="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                <span>View Gallery</span>
+              </button>
+            </div>
+          </div>
+        );
+      case 'Gallery':
+        return <Gallery openLightbox={openLightbox} showContextMenu={showContextMenu} />;
+      case 'Setup APIs':
+        return (
+          <div id="setup-apis-container">
+            <div className="empty-state">
+              <h1>Setup APIs</h1>
+              <p>Configure your API keys here.</p>
+            </div>
+          </div>
+        );
+      case 'Generative Space': // Assuming NodeCanvas is the Generative Space
+        return (
+          <>
+            <WorkspaceSettings />
+            <NodeCanvas showContextMenu={showContextMenu} workspaceSettings={uiState.workspaceSettings} />
+            <RightPanel />
+            <Storyboard />
+            {uiState.timelineOpen && <Timeline />}
+          </>
+        );
+      default:
+        return (
+          <div className="simple-welcome-container">
+            <h1>Welcome to LETTERBLACK GenEdit</h1>
+            <p>Start creating by engaging with the Live Agent or managing your Gallery.</p>
+            <div className="welcome-actions">
+              <button id="go-to-live-agent-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Live Agent' })}>
+                <svg className="icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
+                <span>Try Live Agent</span>
+              </button>
+              <button id="go-to-gallery-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Gallery' })}>
+                <svg className="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                <span>View Gallery</span>
+              </button>
+            </div>
+          </div>
+        );
+    }
+  };
+
+  const handleConfirmDelete = () => {
+    if (nodeToDelete) {
+      stateManager.actions.deleteNode(nodeToDelete);
+      setNodeToDelete(null);
+    }
+    setIsDeleteModalOpen(false);
+  };
+
+  const handleConfirmDeleteWithAssets = () => {
+    if (nodeToDeleteWithAssets) {
+      stateManager.actions.deleteNode(nodeToDeleteWithAssets.nodeId);
+      setNodeToDeleteWithAssets(null);
+    }
+    setIsDeleteWithAssetsModalOpen(false);
+  };
+
+  const handleConfirmDeleteWithAssets = () => {
+    if (nodeToDeleteWithAssets) {
+      stateManager.actions.deleteNode(nodeToDeleteWithAssets.nodeId);
+      setNodeToDeleteWithAssets(null);
+    }
+    setIsDeleteWithAssetsModalOpen(false);
+  };
+
+  return (
+    <div id="app-container">
+      <Header isSaved={isSaved} />
+      <div className={`main-layout ${uiState.sidebarOpen ? '' : 'collapsed'} view-${uiState.currentWorkspaceContext.toLowerCase().replace(/\s+/g, '-')}`}>
+        <Sidebar />
+        <main id="main-content" role="main" aria-live="polite">
+          {renderMainContent()}
+          {/* Other main content areas like NodeCanvas, RightPanel, WorkspaceSettings, Storyboard, Timeline */}
+          {uiState.currentWorkspaceContext === 'Generative Space' && (
+            <>
+              <RightPanel />
+              <Storyboard />
+              {uiState.timelineOpen && <Timeline />}
+            </>
+          )}
+        </main>
+
+        {uiState.agentPanelOpen && (
+          <div id="agent-resizer" onMouseDown={handleMouseDown}></div>
+        )}
+        {uiState.agentPanelOpen && (
+          <div id="live-agent-panel" style={{ width: uiState.agentPanelWidth }} aria-hidden={String(!uiState.agentPanelOpen)}>
+            <LiveAgent agentState={agentState} uiState={uiState} />
+          </div>
+        )}
+      </div>
+
+      {/* Global UI elements that are not part of the main layout flow */}
+      {!uiState.agentPanelOpen && (
+        <div id="agent-floating-icon" onClick={stateManager.actions.toggleAgentPanelOpen}>
+          <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
+        </div>
+      )}
+      <div id="agent-unread-indicator" className={uiState.unreadAgentMessagesCount > 0 && !uiState.agentPanelOpen ? '' : 'hidden'} role="status" aria-live="polite" tabIndex={0} onClick={() => stateManager.actions.toggleAgentPanelOpen()}>
+        <span className="icon">💬</span> <span className="count">{uiState.unreadAgentMessagesCount}</span> new message(s)
+      </div>
+
+      {/* Lightbox Overlay */}
+      {showLightbox && lightboxContent && (
+        <div id="lightbox-overlay" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" onClick={closeLightbox}>
+          <h2 id="lightbox-title" className="visually-hidden">Asset Preview</h2>
+          <button id="lightbox-prev" className="lightbox-nav" aria-label="Previous asset">
+            <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
+          </button>
+          <div id="lightbox-content" onClick={(e) => e.stopPropagation()}> {/* Prevent closing when clicking content */}
+            {lightboxContent.type === 'image' && <img id="lightbox-image" src={lightboxContent.src} alt="Asset preview" />}
+            {lightboxContent.type === 'video' && <video id="lightbox-video" src={lightboxContent.src} controls autoPlay />}
+            {lightboxContent.type === 'audio' && <audio id="lightbox-audio" src={lightboxContent.src} controls autoPlay />}
+          </div>
+          <button id="lightbox-next" className="lightbox-nav" aria-label="Next asset">
+            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg>
+          </button>
+          <button id="lightbox-close" aria-label="Close preview" onClick={closeLightbox}>&times;</button>
+          {lightboxContent && (
+            <button id="lightbox-send-to-timeline" onClick={() => {
+              eventBus.emit('addClip', { assetId: lightboxContent.src, type: 'video', start: 0, duration: 4 });
+              closeLightbox();
+            }}>Send to Timeline</button>
+          )}
+        </div>
+      )}
+
+      {/* Custom Context Menu */}
+      {isContextMenuVisible && <div id="context-menu-backdrop" onClick={hideContextMenu}></div>}
+      {isContextMenuVisible && (
+        <div
+          id="custom-context-menu"
+          role="menu"
+          tabIndex={-1}
+          style={{ top: contextMenuPosition.y, left: contextMenuPosition.x }}
+          onContextMenu={(e) => e.preventDefault()} // Prevent browser context menu
+        >
+          {contextMenuItems.map((item, index) => (
+            <button
+              key={index}
+              role="menuitem"
+              className="context-menu-item"
+              onClick={() => handleContextMenuItemClick(item.action, item.payload)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        isOpen={isDeleteModalOpen}
+        onClose={() => setIsDeleteModalOpen(false)}
+        title="Confirm Deletion"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setIsDeleteModalOpen(false)}>Cancel</button>
+            <button className="btn-primary" onClick={handleConfirmDelete}>Delete</button>
+          </>
+        }
+      >
+        <p>Are you sure you want to delete this node? This action cannot be undone.</p>
+      </Modal>
+
+      {/* Delete Node with Assets Confirmation Modal */}
+      <Modal
+        isOpen={isDeleteWithAssetsModalOpen}
+        onClose={() => setIsDeleteWithAssetsModalOpen(false)}
+        title="Confirm Deletion"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setIsDeleteWithAssetsModalOpen(false)}>Cancel</button>
+            <button className="btn-primary" onClick={handleConfirmDeleteWithAssets}>Delete Anyway</button>
+          </>
+        }
+      >
+        <p>{nodeToDeleteWithAssets?.message || 'Are you sure you want to delete this node and its linked assets? This action cannot be undone.'}</p>
+      </Modal>
+
+      {/* System Logs Modal */}
+      <SystemLogsModal
+        isOpen={isSystemLogsModalOpen}
+        onClose={() => setIsSystemLogsModalOpen(false)}
+        errors={uiState.errors}
+      />
+
+      {/* Toast Container - remains in index.html for now */}
+      {/* <div id="toast-container"></div> */}
+    </div>
+  );
+};
+
+export default App;

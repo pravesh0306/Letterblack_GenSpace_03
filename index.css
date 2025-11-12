@@ -1489,7 +1489,7 @@ main p {
     /* top part: 50px (header) + 24px (main.padding-top) + (24px + 16px) (canvas-header) = 114px */
     /* total vertical space occupied: 114 + 330 = 444px */
     /* height: calc(100% - 315px); */ /* Old calculation */
-    height: calc(100% - 350px); /* Adjusting for new workspace settings bar (40px) + storyboard (50px) + editbar (40px) inside a 250px timeline panel + 25px padding above panel + 56px prompt console + 50px header + 24px main padding top + 16px canvas header padding bottom */
+    height: calc(100% - 390px); /* Adjusting for new workspace settings bar (40px) + storyboard (50px) + editbar (40px) inside a 250px timeline panel + 25px padding above panel + 56px prompt console + 50px header + 24px main padding top + 16px canvas header padding bottom */
 }
 
 /* --- Storyboard Strip --- */
