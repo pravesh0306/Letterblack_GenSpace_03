@@ -1,0 +1,36 @@
+.logs-container {
+  background-color: #1a1a1a;
+  color: #eee;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 0.9rem;
+  height: 400px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 4px;
+}
+
+.log-entry {
+  margin-bottom: 5px;
+}
+
+.log-timestamp {
+  color: #888;
+  margin-right: 10px;
+}
+
+.log-type {
+  margin-right: 10px;
+  font-weight: bold;
+}
+
+.log-entry-critical .log-type {
+  color: #ff5f57;
+}
+
+.log-entry-validation .log-type {
+  color: #ffbd2e;
+}
+
+.log-entry-info .log-type {
+  color: #3b82f6;
+}
