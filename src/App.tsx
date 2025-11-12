@@ -454,7 +454,6 @@ const App: React.FC = () => {
           {uiState.currentWorkspaceContext === 'Generative Space' && (
             <>
               <RightPanel />
-              {uiState.timelineOpen && <Timeline />}
             </>
           )}
         </main>
