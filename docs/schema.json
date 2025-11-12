@@ -1,0 +1,20 @@
+{
+  "meta": { "version": "1.1.0", "projectId": "LB_001" },
+  "workspace": {
+    "settings": {},
+    "nodes": [],
+    "timeline": [],
+    "assets": []
+  },
+  "requests": {
+    "type": "image" | "video",
+    "model": "NanoBanana" | "Veo3",
+    "payload": {}
+  },
+  "response": {
+    "assetId": "",
+    "thumbnail": "",
+    "duration": 0,
+    "status": "success" | "error"
+  }
+}

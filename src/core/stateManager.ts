@@ -21,6 +21,12 @@ export interface UIState {
     unreadAgentMessagesCount: number; // New: Number of unread messages when panel is closed
     currentWorkspaceContext: string; // New: To track what the user is viewing
     workspaceSettings: WorkspaceSettings; // New property
+    apiKeys: { // New: API Keys for various services
+        nanoBanana: string;
+        veo3: string;
+        custom: string;
+    };
+    useEncryptedStorage: boolean; // New: Toggle for encrypted storage
     nodes: Node[];
     selectedNodeIds: string[]; // Changed from selectedNodeId
     canvasOffset: { x: number; y: number };
@@ -33,7 +39,14 @@ export interface UIState {
     selectedClipId: string | null;
     selectedAssetId: string | null;
     timelineOpen: boolean; // New: Is the timeline panel open/visible?
+    draggingClip: {
+        clip: Clip;
+        trackId: string;
+        x: number;
+        y: number;
+    } | null;
     errors: ErrorEvent[]; // New: Store critical errors
+    assets: GalleryAsset[]; // New: Global asset storage
 }
 
 export interface GalleryAsset {
@@ -60,9 +73,9 @@ export interface AgentState {
 }
 
 export interface WorkspaceSettings {
-    resolution: '1080p' | '4K';
-    fps: 24 | 30 | 60;
-    duration: string; // e.g., "00:00:00"
+    resolution: string;
+    fps: number;
+    duration: string; // e.g., "00:00:10:00"
     aspectRatio: '16:9' | '9:16' | '1:1';
     backgroundColor: string; // Hex color
     gridVisible: boolean;
@@ -131,7 +144,7 @@ let lastCannedResponseIndex = -1; // To cycle through responses
 
 
 // ─── Constants & Global Registry ───
-const APP_VERSION = "0.0.0"; // Pulled from package.json
+const APP_VERSION = "1.0.0-release"; // Pulled from package.json
 
 const LOCAL_STORAGE_GALLERY_KEY = 'gallery';
 const LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
@@ -277,9 +290,9 @@ const getDefaultUIState = (): UIState => ({
     unreadAgentMessagesCount: parseInt(localStorage.getItem(LOCAL_STORAGE_UNREAD_MESSAGES_KEY) || '0', 10), // Load unread count
     currentWorkspaceContext: localStorage.getItem(LOCAL_STORAGE_CURRENT_WORKSPACE_CONTEXT_KEY) || 'Home',
     workspaceSettings: {
-        resolution: '1080p',
+        resolution: '1920x1080',
         fps: 30,
-        duration: '00:00:00',
+        duration: '00:00:10:00',
         aspectRatio: '16:9',
         backgroundColor: '#1a1a1a',
         gridVisible: true,
@@ -323,6 +336,13 @@ const getDefaultUIState = (): UIState => ({
     selectedAssetId: null,
     timelineOpen: true, // Default to open
     errors: [], // Initialize errors array
+    assets: [], // Initialize global assets array
+    apiKeys: { // Initialize API keys
+        nanoBanana: '',
+        veo3: '',
+        custom: '',
+    },
+    useEncryptedStorage: false, // Initialize encryption toggle
 });
 
 const getDefaultAgentState = (): AgentState => ({
@@ -736,6 +756,9 @@ export const stateManager = {
             }));
             eventBus.emit('workspaceSettingsChanged', newSettings); // Emit event
         },
+        setTimelineDuration: (duration: number) => {
+            stateManager.setUIState({ duration: duration });
+        },
         addNode: (node: Node) => {
             if (uiState.nodes.some(n => n.id === node.id)) {
                 eventBus.emit('error', {
@@ -875,13 +898,25 @@ export const stateManager = {
                 const newTracks = prevState.timelineTracks.map(track => {
                     if (track.id === trackId) {
                         const clipToCut = track.clips.find(c => c.id === clipId);
-                        if (clipToCut && position > clipToCut.start && position < clipToCut.start + clipToCut.duration) {
-                            const cutTime = position - clipToCut.start;
-                            const newClip1: Clip = { ...clipToCut, duration: cutTime };
-                            const newClip2: Clip = { ...clipToCut, id: `clip-${Date.now()}`, start: position, duration: clipToCut.duration - cutTime };
+                        if (clipToCut) {
+                            // Ensure position is within the clip's bounds
+                            const cutPoint = Math.max(clipToCut.start, Math.min(clipToCut.start + clipToCut.duration, position));
+
+                            // If cutPoint is at the start or end, no split occurs
+                            if (cutPoint === clipToCut.start || cutPoint === clipToCut.start + clipToCut.duration) {
+                                UI.Feedback.showToast('Cannot cut at the start or end of a clip.', 'info');
+                                return track;
+                            }
+
+                            const newDuration1 = cutPoint - clipToCut.start;
+                            const newDuration2 = (clipToCut.start + clipToCut.duration) - cutPoint;
+
+                            const newClip1: Clip = { ...clipToCut, duration: newDuration1 };
+                            const newClip2: Clip = { ...clipToCut, id: `clip-${Date.now()}-2`, start: cutPoint, duration: newDuration2 };
+
                             return {
                                 ...track,
-                                clips: track.clips.map(c => c.id === clipId ? newClip1 : c).concat(newClip2)
+                                clips: track.clips.filter(c => c.id !== clipId).concat([newClip1, newClip2])
                             };
                         }
                     }
@@ -895,12 +930,10 @@ export const stateManager = {
             stateManager.setUIState(prevState => {
                 const clip = prevState.timelineTracks.find(t => t.id === trackId)?.clips.find(c => c.id === clipId);
                 if (clip) {
-                    const node = prevState.nodes.find(n => n.assets?.some(a => a.id === clip.assetId));
-                    if (node) {
-                        const asset = node.assets?.find(a => a.id === clip.assetId);
-                        if (asset) {
-                            delete asset.linkedTo?.timeline;
-                        }
+                    // Find the asset and clear its linkedTo.timeline property
+                    const asset = prevState.assets.find(a => a.id === clip.assetId);
+                    if (asset && asset.linkedTo?.timeline === clip.id) {
+                        delete asset.linkedTo.timeline;
                     }
                 }
                 return {
@@ -913,6 +946,32 @@ export const stateManager = {
                 };
             });
             eventBus.emit('timelineUpdated', 'Clip deleted');
+        },
+        setClipSpeed: (trackId: string, clipId: string, speed: number) => {
+            stateManager.setUIState(prevState => ({
+                timelineTracks: prevState.timelineTracks.map(track => {
+                    if (track.id === trackId) {
+                        return {
+                            ...track,
+                            clips: track.clips.map(clip => {
+                                if (clip.id === clipId) {
+                                    const originalDuration = clip.duration * clip.speed; // Calculate original content duration
+                                    const newDuration = originalDuration / speed; // New duration based on new speed
+                                    return { ...clip, speed: speed, duration: newDuration };
+                                }
+                                return clip;
+                            })
+                        };
+                    }
+                    return track;
+                })
+            }));
+            eventBus.emit('timelineUpdated', 'Clip speed adjusted');
+        },
+        addCrossfade: (clipId1: string, clipId2: string, duration: number) => {
+            // Placeholder for crossfade logic
+            UI.Feedback.showToast(`Crossfade added between ${clipId1} and ${clipId2} for ${duration}s (visual only for now).`, 'info');
+            eventBus.emit('timelineUpdated', 'Crossfade added');
         },
         cleanConnections: () => {
             stateManager.setUIState(prevState => {
@@ -935,6 +994,26 @@ export const stateManager = {
                 const updatedErrors = [...prevState.errors, error].slice(-10); // Keep last 10 errors
                 return { errors: updatedErrors };
             });
+        },
+        addAsset: (asset: GalleryAsset) => {
+            stateManager.setUIState(prevState => ({
+                assets: [...prevState.assets, asset]
+            }));
+            eventBus.emit('assetAdded', asset);
+        },
+        // New: API Key Management Actions
+        setApiKey: (keyType: 'nanoBanana' | 'veo3' | 'custom', value: string) => {
+            stateManager.setUIState(prevState => ({
+                apiKeys: {
+                    ...prevState.apiKeys,
+                    [keyType]: value,
+                },
+            }));
+        },
+        toggleUseEncryptedStorage: () => {
+            stateManager.setUIState(prevState => ({
+                useEncryptedStorage: !prevState.useEncryptedStorage,
+            }));
         },
     }
 };

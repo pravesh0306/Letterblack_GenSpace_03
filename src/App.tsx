@@ -1,17 +1,23 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, lazy, Suspense } from 'react';
 import Header from './components/Header/Header';
 import Sidebar from './components/Sidebar/Sidebar';
 import NodeCanvas from './components/NodeCanvas/NodeCanvas';
 import RightPanel from './components/RightPanel/RightPanel';
 import WorkspaceSettings from './components/WorkspaceSettings/WorkspaceSettings';
 import Storyboard from './components/Storyboard/Storyboard';
-import Timeline from './components/Timeline/Timeline';
-import Gallery from './components/Gallery/Gallery';
-import LiveAgent from './components/LiveAgent/LiveAgent';
+// import Timeline from './components/Timeline/Timeline'; // Lazy loaded
+// import Gallery from './components/Gallery/Gallery'; // Lazy loaded
+// import LiveAgent from './components/LiveAgent/LiveAgent'; // Lazy loaded
 import ContextMenu from './components/ContextMenu/ContextMenu'; // Although we're rendering it here, we might still use its structure
+
+// Lazy loaded components
+const Gallery = lazy(() => import('./components/Gallery/Gallery'));
+const LiveAgent = lazy(() => import('./components/LiveAgent/LiveAgent'));
+const Timeline = lazy(() => import('./components/Timeline/Timeline'));
 
 // Import state management and event bus
 import { stateManager, UIState, AgentState, GalleryAsset, UI } from './core/stateManager';
+import { AICore } from './core/apiHandler'; // Import AICore for testing
 import Modal from './components/Modal/Modal';
 import { eventBus, ErrorEvent } from './core/eventBus';
 import { debounce } from './core/utils';
@@ -25,6 +31,7 @@ const App: React.FC = () => {
   const [isDeleteWithAssetsModalOpen, setIsDeleteWithAssetsModalOpen] = useState(false);
   const [nodeToDeleteWithAssets, setNodeToDeleteWithAssets] = useState<{ nodeId: string; message: string } | null>(null);
   const [isSystemLogsModalOpen, setIsSystemLogsModalOpen] = useState(false);
+  const [showTestButtons, setShowTestButtons] = useState(false); // New state for test buttons
 
   // Debounced save function
   const debouncedSave = useCallback(debounce((state: UIState) => {
@@ -379,7 +386,11 @@ const App: React.FC = () => {
           </div>
         );
       case 'Gallery':
-        return <Gallery openLightbox={openLightbox} showContextMenu={showContextMenu} />;
+        return (
+          <Suspense fallback={<div>Loading Gallery...</div>}>
+            <Gallery openLightbox={openLightbox} showContextMenu={showContextMenu} />
+          </Suspense>
+        );
       case 'Setup APIs':
         return (
           <div id="setup-apis-container">
@@ -396,7 +407,11 @@ const App: React.FC = () => {
             <NodeCanvas showContextMenu={showContextMenu} workspaceSettings={uiState.workspaceSettings} />
             <RightPanel />
             <Storyboard />
-            {uiState.timelineOpen && <Timeline />}
+            {uiState.timelineOpen && (
+              <Suspense fallback={<div>Loading Timeline...</div>}>
+                <Timeline />
+              </Suspense>
+            )}
           </>
         );
       default:
@@ -443,6 +458,25 @@ const App: React.FC = () => {
     setIsDeleteWithAssetsModalOpen(false);
   };
 
+  const runMockGenerations = async () => {
+    console.log('Running mock generations...');
+    try {
+      // Simulate image generation
+      const imageResult = await AICore.generateImage('A futuristic city', { style: 'cyberpunk' });
+      console.log('Mock Image Generation Result:', imageResult);
+
+      // Simulate video generation
+      const videoResult = await AICore.generateVideo({ prompt: 'A serene landscape', duration: 10 });
+      console.log('Mock Video Generation Result:', videoResult);
+
+      // Simulate an error
+      eventBus.emit('generationError', { message: 'Mock generation failed due to a simulated network issue.' });
+
+    } catch (error) {
+      console.error('Error during mock generation:', error);
+    }
+  };
+
   return (
     <div id="app-container">
       <Header isSaved={isSaved} />
@@ -450,20 +484,36 @@ const App: React.FC = () => {
         <Sidebar />
         <main id="main-content" role="main" aria-live="polite">
           {renderMainContent()}
-          {/* Other main content areas like NodeCanvas, RightPanel, WorkspaceSettings, Storyboard, Timeline */}
-          {uiState.currentWorkspaceContext === 'Generative Space' && (
-            <>
-              <RightPanel />
-            </>
-          )}
         </main>
+
+        {/* Temporary Test Buttons */}
+        <div style={{ position: 'fixed', bottom: '20px', left: '20px', zIndex: 1000 }}>
+          <button onClick={() => setShowTestButtons(!showTestButtons)} style={{ padding: '10px', backgroundColor: '#6200ea', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
+            {showTestButtons ? 'Hide Test Buttons' : 'Show Test Buttons'}
+          </button>
+          {showTestButtons && (
+            <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+              <button onClick={runMockGenerations} style={{ padding: '10px', backgroundColor: '#03dac6', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
+                Run Mock Generations
+              </button>
+              <button onClick={() => AICore.encryptKey('test-key').then(e => console.log('Encrypted:', e))} style={{ padding: '10px', backgroundColor: '#ff0266', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
+                Test Encrypt
+              </button>
+              <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))} style={{ padding: '10px', backgroundColor: '#ff0266', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
+                Test Decrypt
+              </button>
+            </div>
+          )}
+        </div>
 
         {uiState.agentPanelOpen && (
           <div id="agent-resizer" onMouseDown={handleMouseDown}></div>
         )}
         {uiState.agentPanelOpen && (
           <div id="live-agent-panel" style={{ width: uiState.agentPanelWidth }} aria-hidden={String(!uiState.agentPanelOpen)}>
-            <LiveAgent agentState={agentState} uiState={uiState} />
+            <Suspense fallback={<div>Loading Live Agent...</div>}>
+              <LiveAgent agentState={agentState} uiState={uiState} />
+            </Suspense>
           </div>
         )}
       </div>
