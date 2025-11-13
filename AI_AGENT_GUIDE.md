@@ -1,5 +1,5 @@
 # Quick Reference: Communicating with MCP-Based AI Agent
-
+Initialize mock-server with package.json and essential dependencies
 ## 📍 Current Workspace Context Issue
 
 Your AI agent (using MCP server) is currently restricted to:
