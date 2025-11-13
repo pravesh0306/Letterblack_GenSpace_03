@@ -47,6 +47,16 @@ export interface UIState {
     } | null;
     errors: ErrorEvent[]; // New: Store critical errors
     assets: GalleryAsset[]; // New: Global asset storage
+    projectId: string; // New: Unique ID for the current project
+    lastSaveTime: string; // New: Timestamp of the last save
+    appVersion: string; // New: Version of the app that saved the project
+    isCollaborative: boolean; // New: Is the project in collaborative mode?
+    collaborators: string[]; // New: List of collaborator UIDs
+    ownerId: string; // New: UID of the project owner
+    permissions: 'owner' | 'editor' | 'viewer'; // New: Current user's permission level
+    lastSynced: string; // New: Timestamp of last successful sync with cloud
+    collaboratorCursors: { [userId: string]: { x: number; y: number; color: string; name: string } }; // New: Collaborator cursor positions
+    objectLocks: { [objectId: string]: string }; // New: Object locks by userId
 }
 
 export interface GalleryAsset {
@@ -87,7 +97,8 @@ export interface PromptNodeProperties {
 }
 
 export interface OutputNodeProperties {
-    // No specific properties for now
+    generatedAssetId?: string;
+    thumbnail?: string;
 }
 
 export type NodeProperties = PromptNodeProperties | OutputNodeProperties;
@@ -131,60 +142,31 @@ export interface Connection {
     toInput: string;
 }
 
-// ─── Canned Responses (NEW) ───
-const cannedResponses = [
-    "Try cutting your timeline clip using ✂.",
-    "You can adjust resolution in Workspace Settings.",
-    "Assets added to the timeline are auto-saved!",
-    "You can drag and drop assets from the gallery to the timeline.",
-    "Double-click on a node's title to rename it.",
-    "Use Shift + click to select multiple nodes.",
-];
-let lastCannedResponseIndex = -1; // To cycle through responses
-
-
-// ─── Constants & Global Registry ───
-const APP_VERSION = "1.0.0-release"; // Pulled from package.json
-
-const LOCAL_STORAGE_GALLERY_KEY = 'gallery';
-const LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
-const LOCAL_STORAGE_AGENT_LOGS_COLLAPSED_KEY = 'agent-logs-collapsed';
-const LOCAL_STORAGE_AGENT_PANEL_OPEN_KEY = 'agent-panel-open'; // New
-const LOCAL_STORAGE_AGENT_PANEL_WIDTH_KEY = 'agent-panel-width'; // New
-const LOCAL_STORAGE_AGENT_PANEL_PINNED_KEY = 'agent-panel-pinned'; // New
-const LOCAL_STORAGE_UNREAD_MESSAGES_KEY = 'unread-agent-messages'; // New
-const LOCAL_STORAGE_CURRENT_WORKSPACE_CONTEXT_KEY = 'current-workspace-context'; // New
-
-const MIN_AGENT_PANEL_WIDTH = 280; // New: Min width for agent panel
-const MAX_AGENT_PANEL_WIDTH = 600; // New: Max width for agent panel
-const DEFAULT_AGENT_PANEL_WIDTH = 400; // New: Default width for agent panel
-const MAX_CHAT_HISTORY_LENGTH = 100; // New: Limit chat history
-const MAX_LOG_HISTORY_LENGTH = 50; // New: Limit activity log
-
-// ─── UI Feedback Utilities ───
 export const UI = {
     Feedback: {
         showToast: (message: string, type: 'success' | 'error' | 'info' = 'success') => {
             const container = document.getElementById('toast-container');
-            if (!container) return;
+            if (!container) {
+                return;
+            }
+
             const toast = document.createElement('div');
             toast.className = `toast toast-${type}`;
             toast.textContent = message;
             container.appendChild(toast);
-            setTimeout(() => {
+
+            requestAnimationFrame(() => {
                 toast.classList.add('show');
-            }, 10);
+            });
+
             setTimeout(() => {
                 toast.classList.remove('show');
-                setTimeout(() => {
-                    toast.remove();
-                }, 300);
+                setTimeout(() => toast.remove(), 300);
             }, 4000);
         }
     }
 };
 
-// ─── Audio Utilities ───
 export const AudioUtils = {
     decodeBase64ToBytes: (base64: string): Uint8Array => {
         const binaryString = atob(base64);
@@ -246,11 +228,11 @@ export const AudioUtils = {
         // "fmt " sub-chunk
         AudioUtils.writeString(view, 12, 'fmt ');
         view.setUint32(16, 16, true); // Subchunk1Size
-        view.setUint16(20, 1, true); // AudioFormat (PCM=1)
+        view.setUint16(20, 1, true);
         view.setUint16(22, numChannels, true);
         view.setUint32(24, sampleRate, true);
         view.setUint32(28, byteRate, true);
-        view.setUint16(32, blockAlign, true);
+        view.setUint16(32, Math.floor(blockAlign), true);
         view.setUint16(34, bitsPerSample, true);
 
         // "data" sub-chunk
@@ -260,14 +242,16 @@ export const AudioUtils = {
         // Write PCM data
         new Uint8Array(buffer, 44).set(pcmData);
 
-        return new Blob([view], { type: 'audio/wav' });
+        return new Blob([buffer], { type: 'audio/wav' });
     },
 
     createPcmBlob: (data: Float32Array, sampleRate: number = 16000): { data: string, mimeType: string } => {
         const l = data.length;
         const int16 = new Int16Array(l);
         for (let i = 0; i < l; i++) {
-            int16[i] = data[i] * 32768;
+            let s = Math.round(data[i] * 32768);
+            s = Math.max(-32768, Math.min(32767, s));
+            int16[i] = s;
         }
         return {
             data: AudioUtils.encodeBytesToBase64(new Uint8Array(int16.buffer)),
@@ -276,10 +260,41 @@ export const AudioUtils = {
     }
 };
 
+// ─── Constants & Global Registry ───
+// NOTE: Update this value manually to match your package.json version.
+// If your build system supports it, you can import the version dynamically:
+// import { version as APP_VERSION } from '../../package.json';
+const APP_VERSION = "1.0.0-release";
+
+const LOCAL_STORAGE_GALLERY_KEY = 'gallery';
+const LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
+const LOCAL_STORAGE_AGENT_LOGS_COLLAPSED_KEY = 'agent-logs-collapsed';
+const LOCAL_STORAGE_AGENT_PANEL_OPEN_KEY = 'agent-panel-open'; // New
+const LOCAL_STORAGE_AGENT_PANEL_WIDTH_KEY = 'agent-panel-width'; // New
+const LOCAL_STORAGE_AGENT_PANEL_PINNED_KEY = 'agent-panel-pinned'; // New
+const LOCAL_STORAGE_UNREAD_MESSAGES_KEY = 'unread-agent-messages'; // New
+const LOCAL_STORAGE_CURRENT_WORKSPACE_CONTEXT_KEY = 'current-workspace-context'; // New
+
+const MIN_AGENT_PANEL_WIDTH = 280; // New: Min width for agent panel
+const MAX_AGENT_PANEL_WIDTH = 600; // New: Max width for agent panel
+const DEFAULT_AGENT_PANEL_WIDTH = 400; // New: Default width for agent panel
+const MAX_CHAT_HISTORY_LENGTH = 100; // New: Limit chat history
+const MAX_LOG_HISTORY_LENGTH = 50; // New: Limit activity log
+
 // ─── State Management ───
-let uiState: UIState;
-let agentState: AgentState;
-const subscribers: ((uiState: UIState, agentState: AgentState) => void)[] = [];
+const stateContainer = (() => {
+    let uiState: UIState;
+    let agentState: AgentState;
+    const subscribers: ((uiState: UIState, agentState: AgentState) => void)[] = [];
+
+    return {
+        getUIState: () => uiState,
+        setUIState: (newState: UIState) => { uiState = newState; },
+        getAgentState: () => agentState,
+        setAgentState: (newState: AgentState) => { agentState = newState; },
+        getSubscribers: () => subscribers,
+    };
+})();
 
 const getDefaultUIState = (): UIState => ({
     sidebarOpen: !(localStorage.getItem(LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY) === 'true'),
@@ -343,6 +358,16 @@ const getDefaultUIState = (): UIState => ({
         custom: '',
     },
     useEncryptedStorage: false, // Initialize encryption toggle
+    projectId: `project-${Date.now()}`, // Initialize with a unique ID
+    lastSaveTime: '', // Initialize as empty
+    appVersion: APP_VERSION, // Use the global APP_VERSION constant
+    isCollaborative: false,
+    collaborators: [],
+    ownerId: '', // Will be set upon user login or project creation
+    permissions: 'owner', // Default to owner for single-user mode
+    lastSynced: '',
+    collaboratorCursors: {},
+    objectLocks: {},
 });
 
 const getDefaultAgentState = (): AgentState => ({
@@ -354,19 +379,22 @@ const getDefaultAgentState = (): AgentState => ({
 });
 
 const loadInitialState = () => {
-    uiState = getDefaultUIState();
-    agentState = getDefaultAgentState();
+    stateContainer.setUIState(getDefaultUIState());
+    stateContainer.setAgentState(getDefaultAgentState());
     // Clean connections after initial state is loaded
+    const uiState = stateContainer.getUIState();
     const validNodeIds = new Set(uiState.nodes.map(node => node.id));
     uiState.connections = uiState.connections.filter(conn =>
         validNodeIds.has(conn.fromNodeId) && validNodeIds.has(conn.toNodeId)
     );
+    stateContainer.setUIState(uiState);
 };
 
 export const stateManager = {
     subscribe: (callback: (uiState: UIState, agentState: AgentState) => void) => {
-        subscribers.push(callback);
+        stateContainer.getSubscribers().push(callback);
         return () => { // Return an unsubscribe function
+            const subscribers = stateContainer.getSubscribers();
             const index = subscribers.indexOf(callback);
             if (index > -1) {
                 subscribers.splice(index, 1);
@@ -374,26 +402,30 @@ export const stateManager = {
         };
     },
     emit: () => {
-        for (const callback of subscribers) {
+        const uiState = stateContainer.getUIState();
+        const agentState = stateContainer.getAgentState();
+        for (const callback of stateContainer.getSubscribers()) {
             callback(uiState, agentState);
         }
     },
     getUIState: (): UIState => {
-        return uiState;
+        return stateContainer.getUIState();
     },
     getAgentState: (): AgentState => {
-        return agentState;
+        return stateContainer.getAgentState();
     },
     setUIState: (newState: Partial<UIState> | ((prevState: UIState) => Partial<UIState>)) => {
-        const oldState = { ...uiState };
+        const oldState = { ...stateContainer.getUIState() };
         const updates = typeof newState === 'function' ? newState(oldState) : newState;
-        uiState = { ...oldState, ...updates };
+        const nextState = { ...oldState, ...updates };
+        stateContainer.setUIState(nextState);
         stateManager.emit();
     },
     setAgentState: (newState: Partial<AgentState> | ((prevState: AgentState) => Partial<AgentState>)) => {
-        const oldState = { ...agentState };
+        const oldState = { ...stateContainer.getAgentState() };
         const updates = typeof newState === 'function' ? newState(oldState) : newState;
-        agentState = { ...oldState, ...updates };
+        const nextState = { ...oldState, ...updates };
+        stateContainer.setAgentState(nextState);
         // This emit is critical for ensuring the Live Agent panel content re-renders
         // whenever agentState changes.
         stateManager.emit(); // Emit global state change
@@ -486,39 +518,19 @@ export const stateManager = {
                     stateManager.setUIState(prevState => {
                         const newCount = prevState.unreadAgentMessagesCount + 1;
                         localStorage.setItem(LOCAL_STORAGE_UNREAD_MESSAGES_KEY, String(newCount));
-                        return { unreadAgentMessagesCount: newCount };
+                        return { agentPanelOpen: newOpenState, unreadAgentMessagesCount: newCount };
                     });
                 }
-                // Simulate agent thinking, but for real responses this would come from API
-                setTimeout(() => {
-                     stateManager.setAgentState(prevState => ({ typing: false }));
-                     // No auto-response if there were action buttons provided in this agent message
-                     // A user response (via text or action button) would trigger a new agent message.
-                }, 1000 + Math.random() * 1000);
             } else if (sender === 'user') {
                 // When user sends a message, they are "active", so clear unread count
                 stateManager.setUIState(prevState => {
                     localStorage.setItem(LOCAL_STORAGE_UNREAD_MESSAGES_KEY, '0');
                     return { unreadAgentMessagesCount: 0 };
                 });
-                // Simulate agent's generic text response to user's text message if no specific action triggered
-                // Cycle through canned responses
-                setTimeout(() => {
-                    // Only send a generic canned response if no specific action was triggered
-                    // or if the user's message wasn't a direct response to an agent's action request.
-                    // For simplicity, we'll always send a canned response here after a user text message.
-                    lastCannedResponseIndex = (lastCannedResponseIndex + 1) % cannedResponses.length;
-                    const response = cannedResponses[lastCannedResponseIndex];
-                    stateManager.actions.addAgentMessage('agent', response);
-                }, 1000 + Math.random() * 1000); // Simulate agent thinking for a reply
             }
         },
         clearAgentChat: () => {
             stateManager.setAgentState(prevState => ({ chatHistory: [] })); // Clear only chat history
-            stateManager.actions.addAgentMessage('agent', 'Chat cleared. How can I help you start fresh?', [
-                { label: 'Add New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
-                { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } }
-            ]);
             eventBus.emit('agentLog', 'Chat history cleared.');
         },
         addAgentLog: (logEntry: string) => {
@@ -544,27 +556,74 @@ export const stateManager = {
             UI.Feedback.showToast('Activity logs cleared.');
             eventBus.emit('agentLog', 'Activity logs cleared by user.');
         },
-        generateAssetFromPrompt: (nodeId: string) => {
+        generateAssetFromPrompt: async (nodeId: string) => {
             const node = uiState.nodes.find(n => n.id === nodeId);
-            if (node && node.type === 'Prompt' && 'promptText' in node.properties) {
-                const prompt = node.properties.promptText;
-                if (prompt.trim().length === 0) {
-                    eventBus.emit('error', {
-                        type: 'validation',
-                        message: 'Prompt cannot be empty.',
-                        context: { nodeId },
-                    });
-                    return;
-                }
-                // Placeholder for actual generation
-                stateManager.actions.addAgentLog(`Asset generation started for node ${nodeId} with prompt: "${prompt}"`);
-                UI.Feedback.showToast('Generation started...', 'info');
-            } else {
+            if (!node || node.type !== 'Prompt' || !('promptText' in node.properties)) {
                 eventBus.emit('error', {
                     type: 'system',
-                    message: 'Invalid node for generation.',
+                    message: 'Invalid node for generation. Must be a Prompt node with promptText.',
                     context: { nodeId },
                 });
+                return;
+            }
+
+            const prompt = node.properties.promptText;
+            if (prompt.trim().length === 0) {
+                eventBus.emit('error', {
+                    type: 'validation',
+                    message: 'Prompt cannot be empty.',
+                    context: { nodeId },
+                });
+                return;
+            }
+
+            stateManager.actions.addAgentLog(`Asset generation started for node ${nodeId} with prompt: "${prompt}"`);
+            UI.Feedback.showToast('Generation started...', 'info');
+
+            try {
+                // Dynamically import AICore to avoid circular dependencies if AICore imports stateManager
+                const { AICore } = await import('./apiHandler');
+                const result = await AICore.generateImage(prompt, {}); // Assuming default settings for now
+
+                const newAsset: GalleryAsset = {
+                    id: result.assetId,
+                    name: `Generated Image for ${node.id}`,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                    thumbnail: result.thumbnail,
+                    meta: { prompt: prompt },
+                    originalMimeType: 'image/png', // Assuming PNG for now
+                };
+
+                stateManager.actions.addAsset(newAsset); // Add to global assets
+                stateManager.actions.updateNode(node.id, { assets: [...(node.assets || []), newAsset] }); // Link to prompt node
+
+                // Propagate asset to connected output nodes
+                const connectionsFromThisNode = uiState.connections.filter(conn => conn.fromNodeId === node.id);
+                connectionsFromThisNode.forEach(conn => {
+                    const targetNode = uiState.nodes.find(n => n.id === conn.toNodeId);
+                    if (targetNode && targetNode.type === 'Output') {
+                        stateManager.actions.updateNode(targetNode.id, {
+                            properties: { ...targetNode.properties, generatedAssetId: newAsset.id, thumbnail: newAsset.thumbnail } // Add asset info to output node
+                        });
+                        stateManager.actions.addAgentLog(`Asset ${newAsset.id} propagated to Output node ${targetNode.id}.`);
+                    }
+                });
+
+                UI.Feedback.showToast('Generation successful!', 'success');
+                stateManager.actions.addAgentLog(`Asset ${newAsset.id} generated successfully for node ${node.id}.`);
+                // Collect usage metric
+            //                 const { agentCore } = await import('./AgentCore');
+            //                 agentCore.collectUsageMetric('prompt_generated', { prompt: prompt });
+
+            } catch (error) {
+                console.error('Error during asset generation:', error);
+                eventBus.emit('error', {
+                    type: 'system',
+                    message: `Asset generation failed for node ${node.id}: ${error.message}`,
+                    context: error,
+                });
+                UI.Feedback.showToast('Generation failed. Check System Logs.', 'error');
             }
         },
         exportAgentChat: () => {
@@ -593,7 +652,7 @@ export const stateManager = {
             }, 1000);
         },
         // Placeholder for actions used by Quick Tools that might still interact with other parts
-        exportTimeline: () => {
+        exportTimeline: async () => {
             const allClips = uiState.timelineTracks.flatMap(track => track.clips);
             if (allClips.length === 0) {
                 eventBus.emit('error', {
@@ -621,6 +680,9 @@ export const stateManager = {
             URL.revokeObjectURL(url);
             UI.Feedback.showToast('Project exported successfully!', 'success');
             eventBus.emit('exportFinished');
+            // Collect usage metric
+            //            //  const { agentCore } = await import('./AgentCore');
+            //            //  agentCore.collectUsageMetric('project_exported', { duration: uiState.workspaceSettings.duration });
         },
         // New: Action to handle UI-triggered events, potentially from agent chat buttons
         triggerUIAction: (type: string, payload?: any) => {
@@ -759,7 +821,7 @@ export const stateManager = {
         setTimelineDuration: (duration: number) => {
             stateManager.setUIState({ duration: duration });
         },
-        addNode: (node: Node) => {
+        addNode: async (node: Node) => {
             if (uiState.nodes.some(n => n.id === node.id)) {
                 eventBus.emit('error', {
                     type: 'system',
@@ -771,6 +833,9 @@ export const stateManager = {
                 nodes: [...prevState.nodes, node]
             }));
             eventBus.emit('nodeAdded', { type: node.type });
+            // Collect usage metric
+            //             const { agentCore } = await import('./AgentCore');
+            //             agentCore.collectUsageMetric('node_added', { type: node.type });
         },
         setSelectedNodeIds: (nodeIds: string[]) => {
             stateManager.setUIState({ selectedNodeIds: nodeIds });
@@ -893,7 +958,7 @@ export const stateManager = {
             const clip = uiState.timelineTracks.flatMap(t => t.clips).find(c => c.id === clipId);
             stateManager.setUIState({ selectedClipId: clipId, selectedAssetId: clip ? clip.assetId : null });
         },
-        cutClip: (clipId: string, trackId: string, position: number) => {
+        cutClip: async (clipId: string, trackId: string, position: number) => {
             stateManager.setUIState(prevState => {
                 const newTracks = prevState.timelineTracks.map(track => {
                     if (track.id === trackId) {
@@ -925,6 +990,9 @@ export const stateManager = {
                 return { timelineTracks: newTracks };
             });
             eventBus.emit('timelineUpdated', 'Clip cut');
+            // Collect usage metric
+            //             const { agentCore } = await import('./AgentCore');
+            //             agentCore.collectUsageMetric('clip_cut', { clipId: clipId });
         },
         deleteClip: (clipId: string, trackId: string) => {
             stateManager.setUIState(prevState => {
@@ -1014,6 +1082,139 @@ export const stateManager = {
             stateManager.setUIState(prevState => ({
                 useEncryptedStorage: !prevState.useEncryptedStorage,
             }));
+        },
+        // Placeholder for Persistence Validation
+        validatePersistence: () => {
+            stateManager.actions.addAgentLog('Running persistence validation...');
+            UI.Feedback.showToast('Running persistence validation...', 'info');
+
+            const autoSavedProject = localStorage.getItem('LB_AutoSave');
+            const manuallySavedProject = localStorage.getItem('LB_Project');
+            const currentAppVersion = APP_VERSION;
+
+            let autoSaveValid = false;
+            let manualSaveValid = false;
+            let autoSaveData: any = null;
+            let manualSaveData: any = null;
+
+            // Validate Auto-Save
+            if (autoSavedProject) {
+                try {
+                    autoSaveData = JSON.parse(autoSavedProject);
+                    if (validateProjectSchema(autoSaveData)) {
+                        autoSaveValid = true;
+                        stateManager.actions.addAgentLog('Auto-save data found and is valid.');
+                    } else {
+                        stateManager.actions.addAgentLog('Auto-save data found but is invalid/corrupt.');
+                        eventBus.emit('error', { type: 'recoverable', message: 'Auto-save data is corrupt.', context: autoSaveData });
+                    }
+                } catch (e) {
+                    stateManager.actions.addAgentLog('Auto-save data found but is corrupt JSON.');
+                    eventBus.emit('error', { type: 'recoverable', message: 'Auto-save data is corrupt JSON.', context: e });
+                }
+            } else {
+                stateManager.actions.addAgentLog('No auto-save data found.');
+            }
+
+            // Validate Manual Save
+            if (manuallySavedProject) {
+                try {
+                    manualSaveData = JSON.parse(manuallySavedProject);
+                    if (validateProjectSchema(manualSaveData)) {
+                        manualSaveValid = true;
+                        stateManager.actions.addAgentLog('Manual save data found and is valid.');
+                    } else {
+                        stateManager.actions.addAgentLog('Manual save data found but is invalid/corrupt.');
+                        eventBus.emit('error', { type: 'recoverable', message: 'Manual save data is corrupt.', context: manualSaveData });
+                    }
+                } catch (e) {
+                    stateManager.actions.addAgentLog('Manual save data found but is corrupt JSON.');
+                    eventBus.emit('error', { type: 'recoverable', message: 'Manual save data is corrupt JSON.', context: e });
+                }
+            } else {
+                stateManager.actions.addAgentLog('No manual save data found.');
+            }
+
+            // Version Mismatch Checks
+            if (autoSaveValid && autoSaveData.version && autoSaveData.version !== currentAppVersion) {
+                stateManager.actions.addAgentLog(`Auto-save version mismatch: ${autoSaveData.version} vs ${currentAppVersion}`);
+                eventBus.emit('error', { type: 'validation', message: `Auto-save from different version (${autoSaveData.version}). Current: ${currentAppVersion}.`, context: autoSaveData });
+            }
+            if (manualSaveValid && manualSaveData.version && manualSaveData.version !== currentAppVersion) {
+                stateManager.actions.addAgentLog(`Manual save version mismatch: ${manualSaveData.version} vs ${currentAppVersion}`);
+                eventBus.emit('error', { type: 'validation', message: `Manual save from different version (${manualSaveData.version}). Current: ${currentAppVersion}.`, context: manualSaveData });
+            }
+
+            if (autoSaveValid || manualSaveValid) {
+                UI.Feedback.showToast('Persistence check complete. Potential recovery options available.', 'info');
+            } else {
+                UI.Feedback.showToast('Persistence check complete. No valid saved projects found.', 'info');
+            }
+        },
+        // Cloud Sync Placeholders
+        uploadProjectToCloud: async () => {
+            stateManager.actions.addAgentLog('Simulating project upload to cloud...');
+            UI.Feedback.showToast('Uploading project to cloud (simulated)...', 'info');
+            await new Promise(resolve => setTimeout(resolve, 2000)); // Simulate network delay
+            UI.Feedback.showToast('Project uploaded to cloud (simulated)!', 'success');
+            stateManager.actions.addAgentLog('Project uploaded to cloud (simulated).');
+        },
+        downloadProjectFromCloud: async (projectId: string) => {
+            stateManager.actions.addAgentLog(`Simulating project download from cloud for ID: ${projectId}...`);
+            UI.Feedback.showToast(`Downloading project ${projectId} from cloud (simulated)...`, 'info');
+            await new Promise(resolve => setTimeout(resolve, 3000)); // Simulate network delay
+            // In a real scenario, this would fetch project data and then call stateManager.importProject
+            UI.Feedback.showToast(`Project ${projectId} downloaded from cloud (simulated)!`, 'success');
+            stateManager.actions.addAgentLog(`Project ${projectId} downloaded from cloud (simulated).`);
+        },
+        // Anonymous Performance Metrics Tracking
+        addMetric: (metricName: string, value: any) => {
+            // In a real scenario, this would send data to an analytics service
+            stateManager.actions.addAgentLog(`Metric tracked: ${metricName} = ${JSON.stringify(value)}`);
+        },
+        // Adaptive UI Feedback Actions
+        autoArrangeNodes: () => {
+            stateManager.actions.addAgentLog('Simulating auto-arranging nodes...');
+            UI.Feedback.showToast('Auto-arranging nodes (simulated)...', 'info');
+            // TODO: Implement actual node arrangement logic
+            stateManager.setUIState(prevState => {
+                // Simple example: arrange nodes in a grid
+                const newNodes = prevState.nodes.map((node, index) => ({
+                    ...node,
+                    x: 100 + (index % 3) * 250,
+                    y: 100 + Math.floor(index / 3) * 150,
+                }));
+                return { nodes: newNodes };
+            });
+            UI.Feedback.showToast('Nodes auto-arranged (simulated)!', 'success');
+            stateManager.actions.addAgentLog('Nodes auto-arranged (simulated).');
+        },
+        purgeUnusedAssets: () => {
+            stateManager.actions.addAgentLog('Simulating purging unused assets...');
+            UI.Feedback.showToast('Purging unused assets (simulated)...', 'info');
+            // TODO: Implement actual logic to identify and remove unused assets
+            stateManager.setUIState(prevState => {
+                const usedAssetIds = new Set<string>();
+                prevState.nodes.forEach(node => {
+                    node.assets?.forEach(asset => usedAssetIds.add(asset.id));
+                });
+                prevState.timelineTracks.forEach(track => {
+                    track.clips.forEach(clip => usedAssetIds.add(clip.assetId));
+                });
+                prevState.storyboardClips.forEach(clip => usedAssetIds.add(clip.assetId));
+
+                const newAssets = prevState.assets.filter(asset => usedAssetIds.has(asset.id));
+                const purgedCount = prevState.assets.length - newAssets.length;
+
+                if (purgedCount > 0) {
+                    UI.Feedback.showToast(`${purgedCount} unused assets purged!`, 'success');
+                    stateManager.actions.addAgentLog(`${purgedCount} unused assets purged.`);
+                } else {
+                    UI.Feedback.showToast('No unused assets found.', 'info');
+                    stateManager.actions.addAgentLog('No unused assets found.');
+                }
+                return { assets: newAssets };
+            });
         },
     }
 };

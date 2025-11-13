@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { stateManager, UIState, Node, Connection, WorkspaceSettings as WorkspaceSettingsType } from '../../core/stateManager';
+import { stateManager, UIState, Node, Connection, WorkspaceSettings as WorkspaceSettingsType, PromptNodeProperties, OutputNodeProperties } from '../../core/stateManager';
+import { collaborationService } from '../../core/CollaborationService'; // Import collaborationService
 
 interface NodeCanvasProps {
   showContextMenu: (e: React.MouseEvent, items: { label: string; action: string; payload?: any }[]) => void;
@@ -127,9 +128,10 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
       setDragStart({ x: e.clientX, y: e.clientY });
 
       if (e.shiftKey) {
-        const newSelectedNodeIds = uiState.selectedNodeIds.includes(nodeId)
+        const selectionHasNode = uiState.selectedNodeIds.includes(nodeId);
+        const newSelectedNodeIds = selectionHasNode
           ? uiState.selectedNodeIds.filter(id => id !== nodeId)
-          s : [...uiState.selectedNodeIds, nodeId];
+          : [...uiState.selectedNodeIds, nodeId];
         stateManager.actions.setSelectedNodeIds(newSelectedNodeIds);
       } else {
         if (!uiState.selectedNodeIds.includes(nodeId)) {
@@ -276,15 +278,21 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                 />
               )}
               {node.type === 'Output' && (
-                <div className="output-preview">No asset yet</div>
+                <div className="output-preview">
+                  {(node.properties as OutputNodeProperties).thumbnail ? (
+                    <img src={(node.properties as OutputNodeProperties).thumbnail} alt="Generated Asset" style={{ maxWidth: '100%', height: 'auto' }} />
+                  ) : (
+                    'No asset yet'
+                  )}
+                </div>
               )}
             </div>
             <div className="node-footer">
               {node.type === 'Prompt' && (
                   <button
                     className="node-action-btn"
-                    onClick={() => stateManager.actions.generateSamplePrompt(node.id)}
-                    disabled={!node.properties.promptText}
+                    onClick={() => stateManager.actions.generateAssetFromPrompt(node.id)}
+                    disabled={!(node.properties as PromptNodeProperties).promptText}
                   >
                     Generate
                   </button>

@@ -1,9 +1,7 @@
 import path from 'path';
-import { defineConfig, loadEnv, mergeConfig } from 'vite';
-import { defineConfig as defineVitestConfig } from 'vitest/config';
+import { defineConfig, loadEnv } from 'vite';
 
-
-const viteConfig = defineConfig(({ mode }) => {
+export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
     return {
       server: {
@@ -19,16 +17,11 @@ const viteConfig = defineConfig(({ mode }) => {
         alias: {
           '@': path.resolve(__dirname, '.'),
         }
-      }
+      },
+      test: {
+        globals: true,
+        environment: 'jsdom',
+        setupFiles: './vitest.setup.ts',
+      },
     };
 });
-
-const vitestConfig = defineVitestConfig({
-  test: {
-    globals: true,
-    environment: 'jsdom', // or 'node' if testing server-side logic
-    setupFiles: './vitest.setup.ts', // Optional: for global setup
-  },
-});
-
-export default mergeConfig(viteConfig, vitestConfig);

@@ -8,7 +8,7 @@ export interface EventMap {
 }
 
 export interface ErrorEvent {
-  type: 'validation' | 'userAction' | 'system' | 'recoverable' | 'critical';
+  type: 'validation' | 'userAction' | 'system' | 'recoverable' | 'critical' | 'accessibility';
   message: string;
   context?: any;
 }

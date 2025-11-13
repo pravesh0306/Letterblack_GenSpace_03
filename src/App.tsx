@@ -16,11 +16,14 @@ const LiveAgent = lazy(() => import('./components/LiveAgent/LiveAgent'));
 const Timeline = lazy(() => import('./components/Timeline/Timeline'));
 
 // Import state management and event bus
-import { stateManager, UIState, AgentState, GalleryAsset, UI } from './core/stateManager';
+import { stateManager, UIState, AgentState, GalleryAsset } from './core/stateManager';
 import { AICore } from './core/apiHandler'; // Import AICore for testing
 import Modal from './components/Modal/Modal';
+import SystemLogsModal from './components/SystemLogsModal/SystemLogsModal';
 import { eventBus, ErrorEvent } from './core/eventBus';
 import { debounce } from './core/utils';
+import { UI } from './utils/toast';
+import axe from '@axe-core/react'; // Import axe-core/react
 
 const App: React.FC = () => {
   const [uiState, setUiState] = useState<UIState>(stateManager.getUIState());
@@ -31,13 +34,57 @@ const App: React.FC = () => {
   const [isDeleteWithAssetsModalOpen, setIsDeleteWithAssetsModalOpen] = useState(false);
   const [nodeToDeleteWithAssets, setNodeToDeleteWithAssets] = useState<{ nodeId: string; message: string } | null>(null);
   const [isSystemLogsModalOpen, setIsSystemLogsModalOpen] = useState(false);
-  const [showTestButtons, setShowTestButtons] = useState(false); // New state for test buttons
+  const [showTestButtons, setShowTestButtons] = useState(false);
+  const [showAxeAuditButton, setShowAxeAuditButton] = useState(false);
+  const [fps, setFps] = useState(0);
+  const [memoryUsage, setMemoryUsage] = useState(0);
+  
+  // Lightbox state
+  const [showLightbox, setShowLightbox] = useState(false);
+  const [lightboxContent, setLightboxContent] = useState<{ src: string; type: 'image' | 'video' | 'audio' } | null>(null);
+  const previouslyFocusedElement = useRef<HTMLElement | null>(null);
+  
+  // Context menu state
+  const [isContextMenuVisible, setIsContextMenuVisible] = useState(false);
+  const [contextMenuPosition, setContextMenuPosition] = useState({ x: 0, y: 0 });
+  const [contextMenuItems, setContextMenuItems] = useState<Array<{ label: string; action: string; payload?: any }>>([]);
+  
+  const lastFrameTime = useRef(performance.now());
+  const frameCount = useRef(0);
 
   // Debounced save function
   const debouncedSave = useCallback(debounce((state: UIState) => {
     localStorage.setItem('LB_AutoSave', JSON.stringify(state));
     setIsSaved(true);
   }, 1500), []);
+
+  // Performance monitoring useEffect
+  useEffect(() => {
+    let animationFrameId: number;
+
+    const monitorPerformance = (currentTime: DOMHighResTimeStamp) => {
+      frameCount.current++;
+      const deltaTime = currentTime - lastFrameTime.current;
+
+      if (deltaTime >= 1000) { // Update every second
+        setFps(Math.round(frameCount.current * 1000 / deltaTime));
+        frameCount.current = 0;
+        lastFrameTime.current = currentTime;
+      }
+
+      if (performance.memory) { // Check if performance.memory is available
+        setMemoryUsage(Math.round(performance.memory.usedJSHeapSize / (1024 * 1024))); // MB
+      }
+
+      animationFrameId = requestAnimationFrame(monitorPerformance);
+    };
+
+    animationFrameId = requestAnimationFrame(monitorPerformance);
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = stateManager.subscribe((newUiState, newAgentState) => {
@@ -76,15 +123,6 @@ const App: React.FC = () => {
         stateManager.setUIState(JSON.parse(manuallySavedProject));
         UI.Feedback.showToast('Loaded manually saved project.', 'info');
       }
-    }
-
-    // Initial setup for agent messages if chat history is empty
-    if (agentState.chatHistory.length === 0) {
-      stateManager.actions.addAgentMessage('agent', 'Hello! I am your Live Agent. How can I help you with your project today?', [
-        { label: 'Add New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
-        { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } },
-        { label: 'Workflow Tips', type: 'workflowTips' },
-      ]);
     }
 
     // Global UI Hooks
@@ -209,7 +247,7 @@ const App: React.FC = () => {
   // Context Menu Functions
   const showContextMenu = useCallback((e: React.MouseEvent, items: { label: string; action: string; payload?: any }[]) => {
     e.preventDefault();
-    setShowContextMenu(true);
+    setIsContextMenuVisible(true);
     setContextMenuItems(items);
 
     const { innerWidth, innerHeight } = window;
@@ -227,7 +265,7 @@ const App: React.FC = () => {
   }, []);
 
   const hideContextMenu = useCallback(() => {
-    setShowContextMenu(false);
+    setIsContextMenuVisible(false);
     setContextMenuItems([]);
   }, []);
 
@@ -450,14 +488,6 @@ const App: React.FC = () => {
     setIsDeleteWithAssetsModalOpen(false);
   };
 
-  const handleConfirmDeleteWithAssets = () => {
-    if (nodeToDeleteWithAssets) {
-      stateManager.actions.deleteNode(nodeToDeleteWithAssets.nodeId);
-      setNodeToDeleteWithAssets(null);
-    }
-    setIsDeleteWithAssetsModalOpen(false);
-  };
-
   const runMockGenerations = async () => {
     console.log('Running mock generations...');
     try {
@@ -474,6 +504,39 @@ const App: React.FC = () => {
 
     } catch (error) {
       console.error('Error during mock generation:', error);
+    }
+  };
+
+  const runAxeAudit = async () => {
+    console.log('Running accessibility audit...');
+    stateManager.actions.addAgentLog('Running accessibility audit...');
+    try {
+      const results = await axe.run(document.body);
+      if (results.violations.length > 0) {
+        console.warn('Accessibility Violations:', results.violations);
+        stateManager.actions.addAgentLog(`Accessibility audit found ${results.violations.length} violations.`);
+        results.violations.forEach(violation => {
+          stateManager.actions.addError({
+            type: 'accessibility',
+            message: `A11y Violation: ${violation.help} (Impact: ${violation.impact})`,
+            context: violation,
+          });
+        });
+        UI.Feedback.showToast(`Accessibility audit found ${results.violations.length} violations. Check System Logs.`, 'error');
+      } else {
+        console.log('No accessibility violations found.');
+        stateManager.actions.addAgentLog('No accessibility violations found.');
+        UI.Feedback.showToast('Accessibility audit passed with no violations!', 'success');
+      }
+    } catch (error) {
+      console.error('Axe audit failed:', error);
+      stateManager.actions.addAgentLog(`Accessibility audit failed: ${error.message}`);
+      stateManager.actions.addError({
+        type: 'accessibility',
+        message: `A11y Audit Failed: ${error.message}`,
+        context: error,
+      });
+      UI.Feedback.showToast('Accessibility audit failed. Check System Logs.', 'error');
     }
   };
 
@@ -501,6 +564,9 @@ const App: React.FC = () => {
               </button>
               <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))} style={{ padding: '10px', backgroundColor: '#ff0266', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
                 Test Decrypt
+              </button>
+              <button onClick={runAxeAudit} style={{ padding: '10px', backgroundColor: '#ffc107', color: 'black', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
+                Run A11y Audit
               </button>
             </div>
           )}
@@ -612,6 +678,24 @@ const App: React.FC = () => {
         onClose={() => setIsSystemLogsModalOpen(false)}
         errors={uiState.errors}
       />
+
+      {/* Performance Metrics Overlay (Development Only) */}
+      {process.env.NODE_ENV === 'development' && (
+        <div style={{
+          position: 'fixed',
+          top: '10px',
+          right: '10px',
+          backgroundColor: 'rgba(0,0,0,0.7)',
+          color: 'white',
+          padding: '5px 10px',
+          borderRadius: '5px',
+          fontSize: '12px',
+          zIndex: 10000,
+        }}>
+          <div>FPS: {fps}</div>
+          <div>Mem: {memoryUsage} MB</div>
+        </div>
+      )}
 
       {/* Toast Container - remains in index.html for now */}
       {/* <div id="toast-container"></div> */}

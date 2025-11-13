@@ -273,9 +273,11 @@ const Timeline: React.FC = () => {
     stateManager.actions.movePlayhead(newPlayheadPosition);
     stateManager.actions.selectClip(currentActiveClip ? currentActiveClip.id : null); // Update selected clip based on playhead
 
-    // Log when a new clip becomes active
+    // Log when a new clip becomes active or leaves a clip
     if (currentActiveClip && currentActiveClip.id !== prevSelectedClipIdRef.current) {
       stateManager.actions.addAgentLog(`Playhead entered clip: ${currentActiveClip.id} (Asset: ${currentActiveClip.assetId})`);
+    } else if (!currentActiveClip && prevSelectedClipIdRef.current) {
+      stateManager.actions.addAgentLog(`Playhead left clip: ${prevSelectedClipIdRef.current}`);
     }
     prevSelectedClipIdRef.current = currentActiveClip ? currentActiveClip.id : null;
 
