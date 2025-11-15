@@ -518,7 +518,7 @@ export const stateManager = {
                     stateManager.setUIState(prevState => {
                         const newCount = prevState.unreadAgentMessagesCount + 1;
                         localStorage.setItem(LOCAL_STORAGE_UNREAD_MESSAGES_KEY, String(newCount));
-                        return { agentPanelOpen: newOpenState, unreadAgentMessagesCount: newCount };
+                        return { unreadAgentMessagesCount: newCount };
                     });
                 }
             } else if (sender === 'user') {
@@ -557,6 +557,7 @@ export const stateManager = {
             eventBus.emit('agentLog', 'Activity logs cleared by user.');
         },
         generateAssetFromPrompt: async (nodeId: string) => {
+            const uiState = stateManager.getUIState();
             const node = uiState.nodes.find(n => n.id === nodeId);
             if (!node || node.type !== 'Prompt' || !('promptText' in node.properties)) {
                 eventBus.emit('error', {
@@ -653,36 +654,31 @@ export const stateManager = {
         },
         // Placeholder for actions used by Quick Tools that might still interact with other parts
         exportTimeline: async () => {
-            const allClips = uiState.timelineTracks.flatMap(track => track.clips);
-            if (allClips.length === 0) {
-                eventBus.emit('error', {
-                    type: 'validation',
-                    message: 'Timeline is empty. Add clips before exporting.',
-                });
-                return;
-            }
-
-            eventBus.emit('exportStarted');
+            // Open export modal for video rendering
+            eventBus.emit('openExportModal');
+        },
+        
+        // NEW: Export project state as JSON (separate from video export)
+        exportProjectJSON: async () => {
+            const uiState = stateManager.getUIState();
             const projectState = {
                 version: APP_VERSION,
                 savedAt: new Date().toISOString(),
                 nodes: uiState.nodes,
                 timeline: uiState.timelineTracks,
                 workspaceSettings: uiState.workspaceSettings,
+                gallery: uiState.gallery,
             };
             const stateString = JSON.stringify(projectState, null, 2);
             const blob = new Blob([stateString], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = 'LB_Project.json';
+            a.download = `LETTERBLACK_Project_${Date.now()}.json`;
             a.click();
             URL.revokeObjectURL(url);
-            UI.Feedback.showToast('Project exported successfully!', 'success');
-            eventBus.emit('exportFinished');
-            // Collect usage metric
-            //            //  const { agentCore } = await import('./AgentCore');
-            //            //  agentCore.collectUsageMetric('project_exported', { duration: uiState.workspaceSettings.duration });
+            UI.Feedback.showToast('Project exported as JSON!', 'success');
+            stateManager.actions.addAgentLog('Project exported as JSON file.');
         },
         // New: Action to handle UI-triggered events, potentially from agent chat buttons
         triggerUIAction: (type: string, payload?: any) => {

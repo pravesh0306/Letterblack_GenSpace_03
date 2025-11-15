@@ -13,6 +13,7 @@ import Storyboard from './components/Storyboard/Storyboard';
 const Gallery = lazy(() => import('./components/Gallery/Gallery'));
 const LiveAgent = lazy(() => import('./components/LiveAgent/LiveAgent'));
 const Timeline = lazy(() => import('./components/Timeline/Timeline'));
+const ExportModal = lazy(() => import('./components/ExportModal/ExportModal'));
 
 // Import state management and event bus
 import { stateManager, UIState, AgentState, GalleryAsset } from './core/stateManager';
@@ -23,6 +24,7 @@ import { eventBus, ErrorEvent as CustomErrorEvent } from './core/eventBus';
 import { debounce } from './core/utils';
 import { UI } from './utils/toast';
 import * as axe from 'axe-core'; // Import axe-core
+import { useUIEvents } from './hooks/useUIEvents';
 
 // Extend Performance interface to include memory property
 interface PerformanceMemory {
@@ -44,6 +46,7 @@ const App: React.FC = () => {
   const [isDeleteWithAssetsModalOpen, setIsDeleteWithAssetsModalOpen] = useState(false);
   const [nodeToDeleteWithAssets, setNodeToDeleteWithAssets] = useState<{ nodeId: string; message: string } | null>(null);
   const [isSystemLogsModalOpen, setIsSystemLogsModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [showTestButtons, setShowTestButtons] = useState(false);
   const [fps, setFps] = useState(0);
   const [memoryUsage, setMemoryUsage] = useState(0);
@@ -53,13 +56,22 @@ const App: React.FC = () => {
   const [lightboxContent, setLightboxContent] = useState<{ src: string; type: 'image' | 'video' | 'audio' } | null>(null);
   const previouslyFocusedElement = useRef<HTMLElement | null>(null);
   
+  // Body scroll lock for lightbox
+  useEffect(() => {
+    document.body.style.overflow = showLightbox ? 'hidden' : '';
+  }, [showLightbox]);
+  
   // Context menu state
   const [isContextMenuVisible, setIsContextMenuVisible] = useState(false);
   const [contextMenuPosition, setContextMenuPosition] = useState({ x: 0, y: 0 });
   const [contextMenuItems, setContextMenuItems] = useState<Array<{ label: string; action: string; payload?: any }>>([]);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   
   const lastFrameTime = useRef(performance.now());
   const frameCount = useRef(0);
+  
+  // Use UI events hook
+  useUIEvents();
 
   // Debounced save function
   const debouncedSave = useCallback(debounce((state: UIState) => {
@@ -95,6 +107,24 @@ const App: React.FC = () => {
       cancelAnimationFrame(animationFrameId);
     };
   }, []);
+
+  // Set active panel indicator on body
+  useEffect(() => {
+    document.body.dataset.activePanel = uiState.currentWorkspaceContext;
+    
+    // Smooth scroll to top on workspace context change
+    const mainContent = document.getElementById('main-content');
+    if (mainContent) {
+      mainContent.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [uiState.currentWorkspaceContext]);
+
+  // Sidebar collapse animation smoothness
+  useEffect(() => {
+    requestAnimationFrame(() => {
+      document.body.classList.toggle('sidebar-collapsed', !uiState.sidebarOpen);
+    });
+  }, [uiState.sidebarOpen]);
 
   useEffect(() => {
     const unsubscribe = stateManager.subscribe((newUiState, newAgentState) => {
@@ -189,6 +219,10 @@ const App: React.FC = () => {
       setIsSystemLogsModalOpen(prevState => !prevState);
     });
 
+    eventBus.on('openExportModal', () => {
+      setIsExportModalOpen(true);
+    });
+
     eventBus.on('projectExport', (message: string) => {
       stateManager.actions.addAgentLog(message);
       UI.Feedback.showToast(message, 'success'); // Now UI.Feedback is available globally
@@ -260,18 +294,21 @@ const App: React.FC = () => {
     setIsContextMenuVisible(true);
     setContextMenuItems(items);
 
-    const { innerWidth, innerHeight } = window;
-    // Estimate menu size for positioning (can be made more accurate with useRef)
-    const menuWidth = 200; // Approximate
-    const menuHeight = items.length * 30 + 20; // Approximate
-
+    // Initial position
     let x = e.clientX;
     let y = e.clientY;
-
-    if (e.clientX + menuWidth > innerWidth) x = innerWidth - menuWidth - 5;
-    if (e.clientY + menuHeight > innerHeight) y = innerHeight - menuHeight - 5;
-
     setContextMenuPosition({ x, y });
+
+    // Adjust position after render using ref for accurate measurement
+    setTimeout(() => {
+      if (contextMenuRef.current) {
+        const rect = contextMenuRef.current.getBoundingClientRect();
+        const { innerWidth, innerHeight } = window;
+        if (x + rect.width > innerWidth) x = innerWidth - rect.width - 5;
+        if (y + rect.height > innerHeight) y = innerHeight - rect.height - 5;
+        setContextMenuPosition({ x, y });
+      }
+    }, 0);
   }, []);
 
   const hideContextMenu = useCallback(() => {
@@ -393,6 +430,10 @@ const App: React.FC = () => {
     const dx = initialMouseX - e.clientX;
     const newWidth = initialPanelWidth + dx;
     stateManager.actions.setAgentPanelWidth(newWidth);
+    // Update CSS variable for dynamic workspace padding
+    document.documentElement.style.setProperty('--agent-panel-width', `${newWidth}px`);
+    // Persist agent panel width
+    localStorage.setItem('LB_AgentPanelWidth', newWidth.toString());
   }, [isResizing, initialMouseX, initialPanelWidth]);
 
   const handleMouseUp = useCallback(() => {
@@ -454,12 +495,14 @@ const App: React.FC = () => {
             <WorkspaceSettings />
             <NodeCanvas showContextMenu={showContextMenu} workspaceSettings={uiState.workspaceSettings} />
             <RightPanel />
-            <Storyboard />
-            {uiState.timelineOpen && (
-              <Suspense fallback={<div>Loading Timeline...</div>}>
-                <Timeline />
-              </Suspense>
-            )}
+            <div className="storyboard-timeline-wrapper">
+              <Storyboard />
+              {uiState.timelineOpen && (
+                <Suspense fallback={<div>Loading Timeline...</div>}>
+                  <Timeline />
+                </Suspense>
+              )}
+            </div>
           </>
         );
       default:
@@ -558,28 +601,34 @@ const App: React.FC = () => {
           {renderMainContent()}
         </main>
 
-        {/* Temporary Test Buttons */}
-        <div style={{ position: 'fixed', bottom: '20px', left: '20px', zIndex: 1000 }}>
-          <button onClick={() => setShowTestButtons(!showTestButtons)} style={{ padding: '10px', backgroundColor: '#6200ea', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-            {showTestButtons ? 'Hide Test Buttons' : 'Show Test Buttons'}
-          </button>
-          {showTestButtons && (
-            <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-              <button onClick={runMockGenerations} style={{ padding: '10px', backgroundColor: '#03dac6', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-                Run Mock Generations
-              </button>
-              <button onClick={() => AICore.encryptKey('test-key').then(e => console.log('Encrypted:', e))} style={{ padding: '10px', backgroundColor: '#ff0266', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-                Test Encrypt
-              </button>
-              <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))} style={{ padding: '10px', backgroundColor: '#ff0266', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-                Test Decrypt
-              </button>
-              <button onClick={runAxeAudit} style={{ padding: '10px', backgroundColor: '#00bfa5', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-                Run Axe Audit
-              </button>
-            </div>
-          )}
-        </div>
+        {/* Developer Toolbar */}
+        <button 
+          onClick={() => setShowTestButtons(!showTestButtons)} 
+          style={{ 
+            position: 'fixed', 
+            bottom: showTestButtons ? '50px' : '10px',
+            left: '10px', 
+            zIndex: 10001,
+            padding: '8px 12px',
+            backgroundColor: '#6200ea',
+            color: 'white',
+            border: 'none',
+            borderRadius: '4px',
+            cursor: 'pointer',
+            fontSize: '12px',
+            transition: 'bottom 0.3s ease'
+          }}
+        >
+          {showTestButtons ? '▼ Dev Tools' : '▲ Dev Tools'}
+        </button>
+        {showTestButtons && (
+          <div className="dev-toolbar">
+            <button onClick={runMockGenerations}>Mock Generate</button>
+            <button onClick={() => AICore.encryptKey('test-key').then(e => console.log('Encrypted:', e))}>Test Encrypt</button>
+            <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))}>Test Decrypt</button>
+            <button onClick={runAxeAudit}>A11y Audit</button>
+          </div>
+        )}
 
         {uiState.agentPanelOpen && (
           <div id="agent-resizer" onMouseDown={handleMouseDown}></div>
@@ -632,10 +681,16 @@ const App: React.FC = () => {
       {isContextMenuVisible && <div id="context-menu-backdrop" onClick={hideContextMenu}></div>}
       {isContextMenuVisible && (
         <div
+          ref={contextMenuRef}
           id="custom-context-menu"
           role="menu"
           tabIndex={-1}
-          style={{ top: contextMenuPosition.y, left: contextMenuPosition.x }}
+          style={{ 
+            top: contextMenuPosition.y, 
+            left: contextMenuPosition.x,
+            backdropFilter: 'blur(2px)',
+            borderRadius: '6px'
+          }}
           onContextMenu={(e) => e.preventDefault()} // Prevent browser context menu
         >
           {contextMenuItems.map((item, index) => (
@@ -688,21 +743,59 @@ const App: React.FC = () => {
         errors={uiState.errors}
       />
 
-      {/* Performance Metrics Overlay (Development Only) */}
+      {/* UI Agent Status Indicator */}
       {process.env.NODE_ENV === 'development' && (
-        <div style={{
+        <div id="ui-agent-status" className={fps > 55 ? 'ok' : 'watch'} style={{
           position: 'fixed',
           top: '10px',
-          right: '10px',
-          backgroundColor: 'rgba(0,0,0,0.7)',
-          color: 'white',
-          padding: '5px 10px',
-          borderRadius: '5px',
-          fontSize: '12px',
+          right: '120px',
+          background: 'rgba(32,32,32,0.8)',
+          padding: '6px 10px',
+          borderRadius: '6px',
+          fontSize: '11px',
+          color: '#fff',
           zIndex: 10000,
+          borderLeft: fps > 55 ? '3px solid lime' : '3px solid orange'
         }}>
-          <div>FPS: {fps}</div>
-          <div>Mem: {memoryUsage} MB</div>
+          <div>UI Agent Active</div>
+          <div>Mode: {process.env.NODE_ENV}</div>
+        </div>
+      )}
+
+      {/* Export Modal */}
+      <Suspense fallback={<div />}>
+        <ExportModal 
+          isOpen={isExportModalOpen} 
+          onClose={() => setIsExportModalOpen(false)} 
+        />
+      </Suspense>
+
+      {/* Performance Metrics Overlay (Collapsible Corner Widget) */}
+      {process.env.NODE_ENV === 'development' && (
+        <div 
+          className="perf-monitor"
+          style={{
+            position: 'fixed',
+            bottom: '10px',
+            right: '10px',
+            backgroundColor: 'rgba(0,0,0,0.8)',
+            color: 'white',
+            padding: '6px 10px',
+            borderRadius: '6px',
+            fontSize: '11px',
+            zIndex: 10000,
+            opacity: 0.3,
+            transition: 'opacity 0.3s ease',
+            cursor: 'pointer'
+          }}
+          onMouseEnter={(e) => e.currentTarget.style.opacity = '1'}
+          onMouseLeave={(e) => e.currentTarget.style.opacity = '0.3'}
+          title="Performance Monitor"
+        >
+          <div style={{ color: fps >= 45 ? 'limegreen' : fps >= 30 ? 'orange' : 'red' }}>
+            ⏱ FPS: {fps}
+          </div>
+          <div>💾 Mem: {memoryUsage} MB</div>
         </div>
       )}
 

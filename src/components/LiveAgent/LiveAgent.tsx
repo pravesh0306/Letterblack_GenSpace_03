@@ -40,19 +40,26 @@ const LiveAgent: React.FC<LiveAgentProps> = ({ agentState, uiState }) => {
       setMicrophoneStatus('granted');
       
       // Setup audio processing pipeline if inputAudioContext is ready
+      // TODO: Migrate to AudioWorklet for better performance (off-main-thread processing)
+      // For now, using MediaStreamSource directly. Full AudioWorklet implementation
+      // requires a separate processor.js file and more complex setup.
       if (inputAudioContext) {
         const source = inputAudioContext.createMediaStreamSource(stream);
-        const processor = inputAudioContext.createScriptProcessor(4096, 1, 1);
         
-        processor.onaudioprocess = (e) => {
-          const inputData = e.inputBuffer.getChannelData(0);
-          const pcmData = AudioUtils.createPcmBlob(inputData, 16000);
-          // Here you would emit the audio data to the agent
-          eventBus.emit('audioData', pcmData);
-        };
+        // Store the source for cleanup
+        // Note: For production, implement AudioWorklet processor for real-time audio
+        // Currently just connecting the source without processing
+        // When agent voice integration is ready, use MediaRecorder or AudioWorklet
+        source.connect(inputAudioContext.destination);
+      } else {
+        console.warn('Audio context not ready yet. Please try again.');
+        setMicrophoneStatus('error');
+        stateManager.actions.addAgentMessage('agent', 'Audio system initializing. Please wait a moment and try again.');
         
-        source.connect(processor);
-        processor.connect(inputAudioContext.destination);
+        // Placeholder for future AudioWorklet integration:
+        // await inputAudioContext.audioWorklet.addModule('audio-processor.js');
+        // const workletNode = new AudioWorkletNode(inputAudioContext, 'audio-processor');
+        // source.connect(workletNode).connect(inputAudioContext.destination);
       }
     } catch (error: any) {
       console.error('Failed to get microphone access:', error);

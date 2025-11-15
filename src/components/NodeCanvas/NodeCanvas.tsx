@@ -52,16 +52,16 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
   }, []);
 
   const handleMouseMove = useCallback((e: MouseEvent) => {
-    requestAnimationFrame(() => {
-      if (isPanning) {
-        const dx = e.clientX - dragStart.x;
-        const dy = e.clientY - dragStart.y;
-        stateManager.actions.setCanvasOffset({
-          x: uiState.canvasOffset.x + dx,
-          y: uiState.canvasOffset.y + dy,
-        });
-        setDragStart({ x: e.clientX, y: e.clientY });
-      } else if (draggingNodeId) {
+    if (isPanning) {
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      stateManager.actions.setCanvasOffset({
+        x: uiState.canvasOffset.x + dx,
+        y: uiState.canvasOffset.y + dy,
+      });
+      setDragStart({ x: e.clientX, y: e.clientY });
+    } else if (draggingNodeId) {
+      requestAnimationFrame(() => {
         const dx = (e.clientX - dragStart.x) / uiState.canvasScale;
         const dy = (e.clientY - dragStart.y) / uiState.canvasScale;
 
@@ -87,7 +87,9 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
           }
         }
         setDragStart({ x: e.clientX, y: e.clientY });
-      } else if (isConnecting) {
+      });
+    } else if (isConnecting) {
+      requestAnimationFrame(() => {
         const fromNode = uiState.nodes.find(n => n.id === isConnecting.fromNodeId);
         if (fromNode) {
           const fromX = fromNode.x + 200; // Assuming node width is 200
@@ -96,8 +98,8 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
           const toY = (e.clientY - uiState.canvasOffset.y) / uiState.canvasScale;
           setNewConnectionPath(`M ${fromX} ${fromY} C ${fromX + 50} ${fromY} ${toX - 50} ${toY} ${toX} ${toY}`);
         }
-      }
-    });
+      });
+    }
   }, [isPanning, dragStart, uiState.canvasOffset, draggingNodeId, uiState.nodes, uiState.canvasScale, isConnecting]);
 
   const handleMouseUp = useCallback(() => {

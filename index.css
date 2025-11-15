@@ -3,6 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/* --- CSS Variables --- */
+:root {
+    --right-panel-width: 380px;
+    --accent-color: #3b82f6;
+    --accent-hover: #2563eb;
+    --header-height: 50px;
+    --workspace-bg: #0B0B0B;
+    --panel-bg: #1a1a1a;
+    --panel-border: #333;
+    --input-bg: #2a2a2a;
+    --input-border: #444;
+    --agent-panel-width: 0px; /* Dynamic, set via JS */
+}
+
 /* --- General Reset & Body --- */
 *, *::before, *::after {
     margin: 0;
@@ -206,9 +220,19 @@ header .title {
 
 /* --- Main Layout --- */
 .main-layout {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: 1fr auto; /* top dynamic, bottom timeline area */
     flex-grow: 1;
     overflow: hidden;
+    position: relative; /* Prevent modal/overlay bleed */
+    height: calc(100vh - var(--header-height, 50px));
+    background-color: var(--workspace-bg, #0B0B0B);
+}
+
+.main-layout.view-generative-space {
+    padding-right: var(--agent-panel-width, 0px);
+    transition: padding-right 0.3s ease;
 }
 
 /* --- Sidebar --- */
@@ -220,11 +244,11 @@ header .title {
     justify-content: space-between;
     flex-shrink: 0;
     z-index: 5;
+    transition: width 0.25s ease-in-out;
 }
-@media (prefers-reduced-motion: no-preference) {
-    .sidebar {
-        transition: width 0.2s ease-in-out;
-    }
+
+.main-layout.collapsed .sidebar {
+    width: 60px; /* icon-only view */
 }
 
 .sidebar-top {
@@ -416,9 +440,10 @@ header .title {
 
 /* --- Main Content --- */
 main {
-    flex-grow: 1;
+    grid-row: 1;
+    grid-column: 2;
     padding: 24px;
-    overflow-y: auto;
+    overflow: hidden; /* Contain content within grid cell */
     background-color: #0B0B0B;
     display: flex;
     flex-direction: column;
@@ -690,7 +715,7 @@ main p {
     stroke-width: 1.5;
 }
 
-#node-canvas {
+#node-canvas, .node-canvas {
     flex-grow: 1;
     position: relative;
     background-color: #111;
@@ -702,7 +727,7 @@ main p {
     outline: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-    #node-canvas {
+    #node-canvas, .node-canvas {
         transition: height 0.3s ease-in-out;
     }
 }
@@ -712,7 +737,7 @@ main p {
     cursor: grabbing;
 }
 
-#canvas-viewport {
+#canvas-viewport, .canvas-transform-group {
     position: absolute;
     top: 0;
     left: 0;
@@ -720,6 +745,11 @@ main p {
     height: 100%;
     transform-origin: 0 0;
     will-change: transform;
+}
+
+.canvas-transform-group {
+    backface-visibility: hidden;
+    -webkit-font-smoothing: subpixel-antialiased;
 }
 
 #canvas-hint {
@@ -790,6 +820,8 @@ main p {
     cursor: grab;
     user-select: none;
     will-change: transform;
+    backface-visibility: hidden;
+    transform: translateZ(0);
 }
 @media (prefers-reduced-motion: no-preference) {
     .node {
@@ -879,11 +911,12 @@ main p {
 .node-connector.input { left: -7px; }
 .node-connector.output { right: -7px; }
 
-#node-connections {
+#node-connections, .connections-svg {
     position: absolute;
     top: 0; left: 0;
     width: 100%; height: 100%;
     pointer-events: none;
+    will-change: contents;
 }
 #node-connections path {
     stroke: #aaa;
@@ -970,11 +1003,9 @@ main p {
     flex-shrink: 0;
     display: none;
     flex-direction: row;
-}
-@media (prefers-reduced-motion: no-preference) {
-    #properties-sidebar {
-        transition: width 0.2s ease-in-out;
-    }
+    z-index: 600;
+    position: relative;
+    transition: width 0.2s ease-in-out;
 }
 
 
@@ -1406,6 +1437,15 @@ main p {
 #lightbox-prev { left: 20px; }
 #lightbox-next { right: 20px; }
 
+
+/* --- Storyboard & Timeline Floor Wrapper --- */
+.storyboard-timeline-wrapper {
+    grid-row: 2;
+    grid-column: 1 / -1; /* Span all columns */
+    z-index: 500;
+    position: relative;
+    background-color: #1a1a1a;
+}
 
 /* --- Timeline Panel --- */
 #timeline-resizer {
@@ -2271,4 +2311,106 @@ main p {
         */
         height: calc(100% - 350px); /* This calculation should be dynamic, but fixed for now based on current layout */
     }
+}
+
+/* --- UI Architecture Improvements --- */
+
+/* Developer Toolbar */
+.dev-toolbar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: #111;
+    color: white;
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    padding: 6px;
+    border-top: 1px solid #333;
+    z-index: 10001;
+}
+
+.dev-toolbar button {
+    padding: 6px 12px;
+    background: #6200ea;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: background 0.2s;
+}
+
+.dev-toolbar button:hover {
+    background: #7c4dff;
+}
+
+/* Active Panel Indicator */
+body[data-active-panel="Generative Space"] #main-content {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
+}
+
+body[data-active-panel="Gallery"] #main-content {
+    outline: 2px solid #03dac6;
+    outline-offset: -2px;
+}
+
+body[data-active-panel="Live Agent"] #live-agent-panel {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
+}
+
+/* Live Agent Panel - ensure it sits above other layers */
+#live-agent-panel {
+    z-index: 700; /* Above RightPanel (600) */
+    position: relative;
+    background: var(--panel-bg, #1a1a1a);
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* UI Agent Status Indicator */
+#ui-agent-status {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+#ui-agent-status.ok {
+    border-left-color: lime !important;
+}
+
+#ui-agent-status.watch {
+    border-left-color: orange !important;
+}
+
+/* Performance Monitor */
+.perf-monitor:hover {
+    background: rgba(0,0,0,0.95) !important;
+}
+
+/* Agent Resizer Visual Feedback */
+#agent-resizer {
+    transition: border-left 0.2s ease;
+}
+
+body.resizing-agent-panel #agent-resizer {
+    border-left: 2px solid var(--accent-color);
+    background: rgba(98, 0, 234, 0.1);
+}
+
+/* Context Menu Improvements */
+#custom-context-menu {
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+}
+
+/* Toast ARIA Role */
+.toast {
+    role: alert;
+}
+
+/* Context Menu Checkbox Items */
+.context-menu-item[aria-checked] {
+    role: menuitemcheckbox;
 }
