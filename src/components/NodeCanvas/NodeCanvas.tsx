@@ -215,6 +215,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
       onKeyDown={handleKeyDown}
       tabIndex={0} // Make the div focusable
     >
+      <div id="canvas-focus-overlay"></div>
       <div className="canvas-controls">
         <button
           className="control-btn"

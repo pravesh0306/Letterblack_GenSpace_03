@@ -2,16 +2,14 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import '../index.css'; // Import global styles
+// import './index-original'; // Load the original non-modular version - DISABLED due to encoding issues
 
-// Find the root element in index.html
-const rootElement = document.getElementById('app-container');
+const root = ReactDOM.createRoot(
+  document.getElementById('app-container') as HTMLElement
+);
 
-if (rootElement) {
-  ReactDOM.createRoot(rootElement).render(
-    <React.StrictMode>
-      <App />
-    </React.StrictMode>
-  );
-} else {
-  console.error('Root element #app-container not found in the DOM.');
-}
+root.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);

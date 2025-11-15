@@ -1,7 +1,7 @@
 // src/core/stateManager.ts
 // Manages the application's persistent state using localStorage.
 
-import { eventBus } from './eventBus';
+import { eventBus, ErrorEvent as CustomErrorEvent } from './eventBus';
 import { validateTimeline, validateProjectSchema } from './validator';
 
 // ─── Interfaces & Types ───
@@ -45,7 +45,7 @@ export interface UIState {
         x: number;
         y: number;
     } | null;
-    errors: ErrorEvent[]; // New: Store critical errors
+    errors: CustomErrorEvent[]; // New: Store critical errors
     assets: GalleryAsset[]; // New: Global asset storage
     projectId: string; // New: Unique ID for the current project
     lastSaveTime: string; // New: Timestamp of the last save
@@ -1057,7 +1057,7 @@ export const stateManager = {
                 return { connections: cleanedConnections };
             });
         },
-        addError: (error: ErrorEvent) => {
+        addError: (error: CustomErrorEvent) => {
             stateManager.setUIState(prevState => {
                 const updatedErrors = [...prevState.errors, error].slice(-10); // Keep last 10 errors
                 return { errors: updatedErrors };

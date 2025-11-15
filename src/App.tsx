@@ -8,7 +8,6 @@ import Storyboard from './components/Storyboard/Storyboard';
 // import Timeline from './components/Timeline/Timeline'; // Lazy loaded
 // import Gallery from './components/Gallery/Gallery'; // Lazy loaded
 // import LiveAgent from './components/LiveAgent/LiveAgent'; // Lazy loaded
-import ContextMenu from './components/ContextMenu/ContextMenu'; // Although we're rendering it here, we might still use its structure
 
 // Lazy loaded components
 const Gallery = lazy(() => import('./components/Gallery/Gallery'));
@@ -20,10 +19,21 @@ import { stateManager, UIState, AgentState, GalleryAsset } from './core/stateMan
 import { AICore } from './core/apiHandler'; // Import AICore for testing
 import Modal from './components/Modal/Modal';
 import SystemLogsModal from './components/SystemLogsModal/SystemLogsModal';
-import { eventBus, ErrorEvent } from './core/eventBus';
+import { eventBus, ErrorEvent as CustomErrorEvent } from './core/eventBus';
 import { debounce } from './core/utils';
 import { UI } from './utils/toast';
-import axe from '@axe-core/react'; // Import axe-core/react
+import * as axe from 'axe-core'; // Import axe-core
+
+// Extend Performance interface to include memory property
+interface PerformanceMemory {
+  usedJSHeapSize: number;
+  totalJSHeapSize: number;
+  jsHeapSizeLimit: number;
+}
+
+interface ExtendedPerformance extends Performance {
+  memory?: PerformanceMemory;
+}
 
 const App: React.FC = () => {
   const [uiState, setUiState] = useState<UIState>(stateManager.getUIState());
@@ -35,7 +45,6 @@ const App: React.FC = () => {
   const [nodeToDeleteWithAssets, setNodeToDeleteWithAssets] = useState<{ nodeId: string; message: string } | null>(null);
   const [isSystemLogsModalOpen, setIsSystemLogsModalOpen] = useState(false);
   const [showTestButtons, setShowTestButtons] = useState(false);
-  const [showAxeAuditButton, setShowAxeAuditButton] = useState(false);
   const [fps, setFps] = useState(0);
   const [memoryUsage, setMemoryUsage] = useState(0);
   
@@ -65,15 +74,16 @@ const App: React.FC = () => {
     const monitorPerformance = (currentTime: DOMHighResTimeStamp) => {
       frameCount.current++;
       const deltaTime = currentTime - lastFrameTime.current;
-
+      
       if (deltaTime >= 1000) { // Update every second
         setFps(Math.round(frameCount.current * 1000 / deltaTime));
         frameCount.current = 0;
         lastFrameTime.current = currentTime;
       }
 
-      if (performance.memory) { // Check if performance.memory is available
-        setMemoryUsage(Math.round(performance.memory.usedJSHeapSize / (1024 * 1024))); // MB
+      const extendedPerformance = performance as ExtendedPerformance;
+      if (extendedPerformance.memory) { // Check if performance.memory is available
+        setMemoryUsage(Math.round(extendedPerformance.memory.usedJSHeapSize / (1024 * 1024))); // MB
       }
 
       animationFrameId = requestAnimationFrame(monitorPerformance);
@@ -155,7 +165,7 @@ const App: React.FC = () => {
     eventBus.on('workspaceSettingChange', (message: string) => {
       stateManager.actions.addAgentLog(message);
     });
-    eventBus.on('error', (error: ErrorEvent) => {
+    eventBus.on('error', (error: CustomErrorEvent) => {
       // 1. Show toast
       const toastType = (error.type === 'critical' || error.type === 'validation') ? 'error' : 'info';
       UI.Feedback.showToast(error.message, toastType);
@@ -498,12 +508,11 @@ const App: React.FC = () => {
       // Simulate video generation
       const videoResult = await AICore.generateVideo({ prompt: 'A serene landscape', duration: 10 });
       console.log('Mock Video Generation Result:', videoResult);
-
-      // Simulate an error
-      eventBus.emit('generationError', { message: 'Mock generation failed due to a simulated network issue.' });
-
-    } catch (error) {
-      console.error('Error during mock generation:', error);
+      
+      UI.Feedback.showToast('Mock generations completed!', 'success');
+    } catch (error: any) {
+      console.error('Mock generations failed:', error);
+      UI.Feedback.showToast('Mock generations failed. Check console.', 'error');
     }
   };
 
@@ -515,11 +524,11 @@ const App: React.FC = () => {
       if (results.violations.length > 0) {
         console.warn('Accessibility Violations:', results.violations);
         stateManager.actions.addAgentLog(`Accessibility audit found ${results.violations.length} violations.`);
-        results.violations.forEach(violation => {
+        results.violations.forEach((violation: axe.Result) => {
           stateManager.actions.addError({
             type: 'accessibility',
             message: `A11y Violation: ${violation.help} (Impact: ${violation.impact})`,
-            context: violation,
+            context: { violation },
           });
         });
         UI.Feedback.showToast(`Accessibility audit found ${results.violations.length} violations. Check System Logs.`, 'error');
@@ -528,13 +537,13 @@ const App: React.FC = () => {
         stateManager.actions.addAgentLog('No accessibility violations found.');
         UI.Feedback.showToast('Accessibility audit passed with no violations!', 'success');
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Axe audit failed:', error);
       stateManager.actions.addAgentLog(`Accessibility audit failed: ${error.message}`);
       stateManager.actions.addError({
         type: 'accessibility',
         message: `A11y Audit Failed: ${error.message}`,
-        context: error,
+        context: { error },
       });
       UI.Feedback.showToast('Accessibility audit failed. Check System Logs.', 'error');
     }
@@ -565,8 +574,8 @@ const App: React.FC = () => {
               <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))} style={{ padding: '10px', backgroundColor: '#ff0266', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
                 Test Decrypt
               </button>
-              <button onClick={runAxeAudit} style={{ padding: '10px', backgroundColor: '#ffc107', color: 'black', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-                Run A11y Audit
+              <button onClick={runAxeAudit} style={{ padding: '10px', backgroundColor: '#00bfa5', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
+                Run Axe Audit
               </button>
             </div>
           )}
@@ -576,7 +585,7 @@ const App: React.FC = () => {
           <div id="agent-resizer" onMouseDown={handleMouseDown}></div>
         )}
         {uiState.agentPanelOpen && (
-          <div id="live-agent-panel" style={{ width: uiState.agentPanelWidth }} aria-hidden={String(!uiState.agentPanelOpen)}>
+          <div id="live-agent-panel" style={{ width: uiState.agentPanelWidth }} aria-hidden={!uiState.agentPanelOpen}>
             <Suspense fallback={<div>Loading Live Agent...</div>}>
               <LiveAgent agentState={agentState} uiState={uiState} />
             </Suspense>

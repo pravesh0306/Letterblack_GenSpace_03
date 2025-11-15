@@ -3,6 +3,7 @@ import { AgentState, UIState, stateManager } from '../../core/stateManager';
 import { eventBus } from '../../core/eventBus';
 import MiniWorkflow from './MiniWorkflow';
 import { agentCore } from '../../core/AgentCore'; // Import agentCore
+import { AudioUtils } from '../../utils/audioUtils';
 
 interface LiveAgentProps {
   agentState: AgentState;
@@ -11,17 +12,72 @@ interface LiveAgentProps {
 
 const LiveAgent: React.FC<LiveAgentProps> = ({ agentState, uiState }) => {
   const [messageInput, setMessageInput] = useState('');
+  const [microphoneStatus, setMicrophoneStatus] = useState<'idle' | 'requesting' | 'granted' | 'denied' | 'error'>('idle');
+  const [microphoneStream, setMicrophoneStream] = useState<MediaStream | null>(null);
+  const [inputAudioContext, setInputAudioContext] = useState<AudioContext | null>(null);
+  const [outputAudioContext, setOutputAudioContext] = useState<AudioContext | null>(null);
 
-  // No longer need to subscribe to generation events directly here, AgentCore handles it
-  // useEffect(() => {
-  //   const handleGenerationStarted = ({ model }: { model: string }) => {
-  //     stateManager.actions.addAgentMessage(
-  //       'agent',
-  //       `Generating with ${model}...`
-  //     );
-  //   };
-  //   // ... (rest of generation event handlers)
-  // }, []);
+  // Initialize audio contexts
+  useEffect(() => {
+    const inputCtx = new AudioContext({ sampleRate: 16000 });
+    const outputCtx = new AudioContext({ sampleRate: 24000 });
+    setInputAudioContext(inputCtx);
+    setOutputAudioContext(outputCtx);
+
+    return () => {
+      inputCtx.close();
+      outputCtx.close();
+    };
+  }, []);
+
+  // Request microphone permission
+  const requestMicrophonePermission = async () => {
+    setMicrophoneStatus('requesting');
+    
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setMicrophoneStream(stream);
+      setMicrophoneStatus('granted');
+      
+      // Setup audio processing pipeline if inputAudioContext is ready
+      if (inputAudioContext) {
+        const source = inputAudioContext.createMediaStreamSource(stream);
+        const processor = inputAudioContext.createScriptProcessor(4096, 1, 1);
+        
+        processor.onaudioprocess = (e) => {
+          const inputData = e.inputBuffer.getChannelData(0);
+          const pcmData = AudioUtils.createPcmBlob(inputData, 16000);
+          // Here you would emit the audio data to the agent
+          eventBus.emit('audioData', pcmData);
+        };
+        
+        source.connect(processor);
+        processor.connect(inputAudioContext.destination);
+      }
+    } catch (error: any) {
+      console.error('Failed to get microphone access:', error);
+      
+      if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
+        stateManager.actions.addAgentMessage('agent', 'No microphone found. Please connect a microphone and try again.');
+        setMicrophoneStatus('error');
+      } else if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
+        stateManager.actions.addAgentMessage('agent', 'Microphone access was denied. Please enable it in your browser settings.');
+        setMicrophoneStatus('denied');
+      } else {
+        stateManager.actions.addAgentMessage('agent', `Could not start session: ${error.message || 'Unknown error'}`);
+        setMicrophoneStatus('error');
+      }
+    }
+  };
+
+  // Cleanup microphone stream on unmount
+  useEffect(() => {
+    return () => {
+      if (microphoneStream) {
+        microphoneStream.getTracks().forEach(track => track.stop());
+      }
+    };
+  }, [microphoneStream]);
 
   const handleQuickToolClick = (tool: { label: string; type: string; payload?: any }) => {
     stateManager.actions.triggerUIAction(tool.type, tool.payload);
@@ -67,6 +123,33 @@ const LiveAgent: React.FC<LiveAgentProps> = ({ agentState, uiState }) => {
         )}
       </div>
       <MiniWorkflow nodes={uiState.nodes} selectedNode={uiState.selectedNode} />
+      
+      {/* Microphone control */}
+      <div className="agent-microphone-control">
+        {microphoneStatus === 'idle' && (
+          <button className="agent-mic-btn" onClick={requestMicrophonePermission}>
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path fill="currentColor" d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+              <path fill="currentColor" d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line stroke="currentColor" strokeWidth="2" x1="12" x2="12" y1="19" y2="22"></line>
+            </svg>
+            Enable Voice
+          </button>
+        )}
+        {microphoneStatus === 'requesting' && (
+          <span className="mic-status">Requesting microphone access...</span>
+        )}
+        {microphoneStatus === 'granted' && (
+          <span className="mic-status" style={{ color: '#4CAF50' }}>✓ Microphone enabled</span>
+        )}
+        {microphoneStatus === 'denied' && (
+          <span className="mic-status" style={{ color: '#f44336' }}>Microphone access denied</span>
+        )}
+        {microphoneStatus === 'error' && (
+          <span className="mic-status" style={{ color: '#ff9800' }}>Microphone error</span>
+        )}
+      </div>
+
       <div className="agent-message-input">
         <textarea
           value={messageInput}
