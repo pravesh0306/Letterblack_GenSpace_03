@@ -100,7 +100,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
         }
       });
     }
-  }, [isPanning, dragStart, uiState.canvasOffset, draggingNodeId, uiState.nodes, uiState.canvasScale, isConnecting]);
+  }, [isPanning, dragStart, uiState.canvasOffset, draggingNodeId, uiState.nodes, uiState.canvasScale, uiState.selectedNodeIds, isConnecting]);
 
   const handleMouseUp = useCallback(() => {
     setIsPanning(false);
