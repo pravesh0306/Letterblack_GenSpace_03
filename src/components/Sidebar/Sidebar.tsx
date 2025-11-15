@@ -54,23 +54,6 @@ const Sidebar: React.FC = () => {
             <span className="nav-text">Setup APIs</span>
           </button></li>
         </ul>
-        {uiState.currentWorkspaceContext === 'Generative Space' && uiState.sidebarOpen && (
-          <div className="nodes-container">
-            <h3 className="nodes-title">Nodes</h3>
-            <ul className="node-list">
-              <li>
-                <button className="node-item" data-node-type="prompt" onClick={() => stateManager.actions.addNode({ id: `node-${Date.now()}`, type: 'Prompt', x: 100, y: 100, properties: { promptText: 'New Prompt' } })}>
-                  <span className="nav-text">Prompt Node</span>
-                </button>
-              </li>
-              <li>
-                <button className="node-item" data-node-type="output" onClick={() => stateManager.actions.addNode({ id: `node-${Date.now()}`, type: 'Output', x: 100, y: 100, properties: {} })}>
-                  <span className="nav-text">Output Node</span>
-                </button>
-              </li>
-            </ul>
-          </div>
-        )}
       </div>
       <button className="nav-item collapse-btn" aria-label="Collapse sidebar" aria-controls="main-sidebar" aria-expanded={uiState.sidebarOpen} onClick={handleCollapseClick}>
         <span className="icon">

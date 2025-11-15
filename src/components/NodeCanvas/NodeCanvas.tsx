@@ -109,20 +109,41 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
     setNewConnectionPath(null);
   }, []);
 
+  // Use refs to always call the latest handlers without re-adding listeners
+  const handleMouseMoveRef = useRef(handleMouseMove);
+  const handleMouseUpRef = useRef(handleMouseUp);
+  const handleWheelRef = useRef(handleWheel);
+
+  useEffect(() => {
+    handleMouseMoveRef.current = handleMouseMove;
+  }, [handleMouseMove]);
+
+  useEffect(() => {
+    handleMouseUpRef.current = handleMouseUp;
+  }, [handleMouseUp]);
+
+  useEffect(() => {
+    handleWheelRef.current = handleWheel;
+  }, [handleWheel]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (canvas) {
-      canvas.addEventListener('wheel', handleWheel, { passive: false });
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
+    if (!canvas) return;
 
-      return () => {
-        canvas.removeEventListener('wheel', handleWheel);
-        document.removeEventListener('mousemove', handleMouseMove);
-        document.removeEventListener('mouseup', handleMouseUp);
-      };
-    }
-  }, [handleWheel, handleMouseMove, handleMouseUp]);
+    const wheelHandler = (e: WheelEvent) => handleWheelRef.current(e);
+    const mouseMoveHandler = (e: MouseEvent) => handleMouseMoveRef.current(e);
+    const mouseUpHandler = () => handleMouseUpRef.current();
+
+    canvas.addEventListener('wheel', wheelHandler, { passive: false });
+    document.addEventListener('mousemove', mouseMoveHandler);
+    document.addEventListener('mouseup', mouseUpHandler);
+
+    return () => {
+      canvas.removeEventListener('wheel', wheelHandler);
+      document.removeEventListener('mousemove', mouseMoveHandler);
+      document.removeEventListener('mouseup', mouseUpHandler);
+    };
+  }, []); // Empty dependency array - only set up once
 
   const handleNodeMouseDown = (e: React.MouseEvent, nodeId: string) => {
     if (e.button === 0) { // Left mouse button
