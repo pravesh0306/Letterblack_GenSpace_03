@@ -2339,7 +2339,6 @@ main p {
     border-radius: 4px;
     cursor: pointer;
     font-size: 12px;
-    transition: background 0.2s;
 }
 
 .dev-toolbar button:hover {
