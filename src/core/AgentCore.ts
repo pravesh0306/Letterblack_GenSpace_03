@@ -1,25 +1,36 @@
 import { eventBus } from './eventBus';
-import { stateManager, AgentState, UIState, ChatMessage } from './stateManager';
-import { AICore } from './apiHandler'; // Assuming AICore is needed for some actions
+import { stateManager, AgentState, UIState } from './stateManager';
+import { MockAgentProvider } from '../agents/providers/MockAgentProvider';
 
-// ─── Agent Provider Abstraction ───
+// ─── Type Definitions ───
+export type AgentActionType =
+  | 'autoArrangeNodes'
+  | 'summarizeProject'
+  | 'reRenderNode'
+  | 'purgeUnusedAssets'
+  | 'openPanel'
+  | 'addNode'
+  | 'workflowTips';
+
 export interface WorkspaceContext {
-  activeNode?: any; // Simplified for now, will be stateManager.selectedNode
-  timelineSummary?: string;
+  activeNodeId?: string;
+  activeNode?: any;
+  timelineSummary: string;
   workspaceSettings: UIState['workspaceSettings'];
-  recentActions: string[]; // Simplified, will be eventBus.recent(10)
+  recentActions: string[];
   agentState: AgentState;
   uiState: UIState;
+}
+
+export interface AgentAction {
+  type: AgentActionType;
+  payload?: any;
 }
 
 export interface AgentResponse {
   type: 'advice' | 'action' | 'debug' | 'reference';
   message: string;
-  action?: {
-    type: string; // e.g., 'addFadeTransition', 'reRenderNode', 'summarizeProject'
-    payload?: any;
-  };
-  // Additional fields for structured responses
+  action?: AgentAction;
   details?: any;
 }
 
@@ -30,114 +41,59 @@ export interface AgentProvider {
   respond(prompt: string, context: WorkspaceContext): Promise<AgentResponse>;
 }
 
-// ─── Mock Agent Provider (for initial implementation) ───
-class MockAgentProvider implements AgentProvider {
-  id = 'mock-agent-provider';
-  name = 'Mock AI Assistant';
-  type: 'local' = 'local';
+// ─── Provider Registry ───
+// Allows dynamic registration and management of agent providers
+class ProviderRegistry {
+  private providers: Map<string, AgentProvider> = new Map();
 
-  async respond(prompt: string, context: WorkspaceContext): Promise<AgentResponse> {
-    console.log('MockAgentProvider received prompt:', prompt, 'with context:', context);
-    await new Promise(resolve => setTimeout(resolve, 1500)); // Simulate API call delay
+  register(provider: AgentProvider): void {
+    this.providers.set(provider.id, provider);
+    console.log(`Registered provider: ${provider.name} (${provider.id})`);
+  }
 
-    const lowerPrompt = prompt.toLowerCase();
+  unregister(providerId: string): void {
+    this.providers.delete(providerId);
+    console.log(`Unregistered provider: ${providerId}`);
+  }
 
-    if (lowerPrompt.includes('optimize project')) {
-      return {
-        type: 'action',
-        message: 'I can help optimize your project. Would you like me to auto-arrange nodes or purge unused assets?',
-        action: { type: 'autoArrangeNodes' } // Default to auto-arrange for now
-      };
-    } else if (lowerPrompt.includes('purge assets')) {
-      return {
-        type: 'action',
-        message: 'Purging unused assets...',
-        action: { type: 'purgeUnusedAssets' }
-      };
-        } else if (lowerPrompt.includes('summarize project')) {
-          return {
-            type: 'action',
-            message: 'Generating a project summary...', 
-            action: { type: 'summarizeProject' }
-          };
-        } else if (lowerPrompt.includes('re-render node')) {
-          if (context.activeNode) {
-            return {
-              type: 'action',
-              message: `Re-rendering the selected node (${context.activeNode.id})...`,
-              action: { type: 'reRenderNode', payload: { nodeId: context.activeNode.id } }
-            };
-          } else {
-            return {
-              type: 'advice',
-              message: 'Please select a node first to re-render it.',
-            };
-          }
-        } else if (lowerPrompt.includes('fix')) {
-          return {
-            type: 'advice',
-            message: 'It seems like you are looking for a fix. Could you please provide more details about the issue?',
-          };
-        } else if (lowerPrompt.includes('hello')) {
-          return {
-            type: 'advice',
-            message: 'Hello there! How can I assist you with your project today?',
-          };
-        }
-        else if (lowerPrompt.includes('timeline')) {
-          return {
-            type: 'reference',
-            message: `You asked about the timeline. Here's a summary: ${context.timelineSummary}. The timeline allows you to sequence and edit your generated video and audio assets. You can drag clips, adjust durations, and create complex compositions.`,
-            details: {
-              link: '/docs/User_Guide.md#timeline'
-            }
-            };
-        } else if (lowerPrompt.includes('node')) {
-          if (context.activeNode) {
-            return {
-              type: 'advice',
-              message: `You currently have a "${context.activeNode.type}" node selected with ID "${context.activeNode.id}". What would you like to know or do with it? You could try "re-render node".`,
-            };
-          } else {
-            return {
-              type: 'advice',
-              message: 'You asked about nodes. Nodes are the building blocks of your generative workflow. You can add Prompt or Output nodes to start.',
-            };
-          }
-        } else if (lowerPrompt.includes('slow')) {
-          return {
-            type: 'advice',
-            message: 'Performance can be affected by many factors. Have you checked the performance metrics overlay in development mode?',
-            details: {
-              suggestion: 'Check performance metrics overlay.'
-            }
-          };
-        }
-    
-            return {
-    
-              type: 'advice',
-    
-              message: `I received your message: "${prompt}". I'm a mock agent, so I can only provide generic responses for now. Try asking about "optimize project", "purge assets", "summarize project", "re-render node", "timeline", or "node".`,
-    
-            };
-    
-          }}
+  get(providerId: string): AgentProvider | undefined {
+    return this.providers.get(providerId);
+  }
+
+  getAll(): AgentProvider[] {
+    return Array.from(this.providers.values());
+  }
+
+  has(providerId: string): boolean {
+    return this.providers.has(providerId);
+  }
+}
+
+export const providerRegistry = new ProviderRegistry();
 
 // ─── AgentCore ───
 class AgentCore {
   private currentProvider: AgentProvider;
   private recentActions: string[] = []; // Simple in-memory store for recent actions
+  private abortController: AbortController | null = null; // For cancelling ongoing requests
 
   constructor() {
-    this.currentProvider = new MockAgentProvider(); // Default to mock provider
+    const mockProvider = new MockAgentProvider();
+    providerRegistry.register(mockProvider); // Register default provider
+    this.currentProvider = mockProvider;
     this.setupEventListeners();
-    // Send initial welcome message
-    stateManager.actions.addAgentMessage('agent', 'Hello! I am your Live Agent. How can I help you with your project today?', [
-      { label: 'Add New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
-      { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } },
-      { label: 'Workflow Tips', type: 'workflowTips' },
-    ]);
+    this.greetUser(); // Fire greeting only once per session
+  }
+
+  private greetUser(): void {
+    if (!sessionStorage.getItem('agentGreeted')) {
+      sessionStorage.setItem('agentGreeted', 'yes');
+      stateManager.actions.addAgentMessage('agent', 'Hello! I am your Auto Agent assistant. How can I help you optimize your project today?', [
+        { label: 'Add New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
+        { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } },
+        { label: 'Workflow Tips', type: 'workflowTips' },
+      ]);
+    }
   }
 
   private setupEventListeners() {
@@ -152,6 +108,8 @@ class AgentCore {
     if (this.recentActions.length > 10) { // Keep last 10 actions
       this.recentActions.shift();
     }
+    // Emit updated recent actions via eventBus for reactive UI updates
+    eventBus.emit('recentActionsUpdated', [...this.recentActions]);
   }
 
   private handleUIActionTriggered(actionType: string, payload: any) {
@@ -162,16 +120,40 @@ class AgentCore {
   }
 
   private async handleUserMessage(message: string) {
+    // Cancel any previous requests
+    if (this.abortController) {
+      this.abortController.abort();
+    }
+    
+    // Create new abort controller for this request
+    this.abortController = new AbortController();
+    
     stateManager.setAgentState(prevState => ({ ...prevState, typing: true }));
     stateManager.actions.addAgentMessage('user', message); // Add user message to chat history
 
     const context = this.getWorkspaceContext();
     try {
+      // Check if request was already aborted before making call
+      if (this.abortController.signal.aborted) {
+        return;
+      }
+      
       const response = await this.currentProvider.respond(message, context);
+      
+      // Check if request was aborted while waiting for response
+      if (this.abortController.signal.aborted) {
+        return;
+      }
+      
       this.processAgentResponse(response);
     } catch (error) {
+      // Ignore abort errors (intentional cancellation)
+      if (error instanceof Error && error.name === 'AbortError') {
+        console.log('Agent request cancelled');
+        return;
+      }
       console.error('Error from agent provider:', error);
-      stateManager.actions.addAgentMessage('agent', 'I apologize, but I encountered an error trying to process your request.');
+      stateManager.actions.addAgentMessage('agent', '⚠️ I encountered an error processing your request. Please try again.');
     } finally {
       stateManager.setAgentState(prevState => ({ ...prevState, typing: false }));
     }
@@ -209,47 +191,122 @@ class AgentCore {
   }
 
   private processAgentResponse(response: AgentResponse) {
-    stateManager.actions.addAgentMessage('agent', response.message); // Add agent's message to chat history
+    // Always add agent's message to chat history
+    stateManager.actions.addAgentMessage('agent', response.message);
 
-    if (response.action) {
-      // Map agent actions to stateManager actions or eventBus emissions
-      switch (response.action.type) {
-        case 'autoArrangeNodes':
-          stateManager.actions.addAgentLog('Agent suggested auto-arranging nodes.');
-          stateManager.actions.autoArrangeNodes();
-          stateManager.actions.addAgentMessage('agent', 'Nodes auto-arranged!');
-          break;
-        case 'summarizeProject':
-          stateManager.actions.addAgentLog('Agent is generating project summary...');
-          stateManager.actions.exportProject(); // Trigger project export as a form of summary
-          stateManager.actions.addAgentMessage('agent', 'Project summary (export) initiated!');
-          break;
-        case 'reRenderNode':
-          if (response.action.payload && response.action.payload.nodeId) {
-            stateManager.actions.addAgentLog(`Agent suggested re-rendering node: ${response.action.payload.nodeId}`);
-            stateManager.actions.generateAssetFromPrompt(response.action.payload.nodeId); // Re-trigger generation
-            stateManager.actions.addAgentMessage('agent', `Re-rendering node ${response.action.payload.nodeId} initiated!`);
+    if (!response.action) {
+      return; // No action to process
+    }
+
+    // Action mapper - maps each action type to its handler function and feedback message
+    const actionMapper: Record<AgentActionType, {
+      handler: () => void;
+      feedback: string;
+      log: string;
+    }> = {
+      autoArrangeNodes: {
+        handler: () => stateManager.actions.autoArrangeNodes(),
+        feedback: 'I\'ve auto-arranged your nodes for better workflow organization.',
+        log: 'Agent executed: auto-arrange nodes'
+      },
+      summarizeProject: {
+        handler: () => {
+          const context = this.getWorkspaceContext();
+          const summary = `Project has ${context.uiState.nodes.length} nodes and ${context.timelineSummary}`;
+          stateManager.actions.addAgentMessage('agent', `📊 Project Summary: ${summary}`);
+        },
+        feedback: '',  // Extra feedback already added by handler
+        log: 'Agent executed: project summary'
+      },
+      purgeUnusedAssets: {
+        handler: () => stateManager.actions.purgeUnusedAssets(),
+        feedback: 'Purging unused assets to optimize your project.',
+        log: 'Agent executed: purge unused assets'
+      },
+      reRenderNode: {
+        handler: () => {
+          if (response.action?.payload?.nodeId) {
+            stateManager.actions.generateAssetFromPrompt(response.action.payload.nodeId);
           } else {
-            stateManager.actions.addAgentLog('Agent suggested re-rendering a node, but no nodeId was provided.');
-            stateManager.actions.addAgentMessage('agent', 'I can re-render a node, but I need to know which one. Please select a node first.');
+            stateManager.actions.addAgentMessage('agent', '⚠️ Please select a node first to re-render it.');
           }
-          break;
-        case 'purgeUnusedAssets':
-          stateManager.actions.addAgentLog('Agent suggested purging unused assets.');
-          stateManager.actions.purgeUnusedAssets();
-          stateManager.actions.addAgentMessage('agent', 'Purging unused assets initiated!');
-          break;
-        // Add more cases for other actions
-        default:
-          stateManager.actions.addAgentLog(`Agent suggested unknown action: ${response.action.type}`);
-          stateManager.actions.addAgentMessage('agent', `I suggested an action "${response.action.type}", but it's not yet implemented.`);
-          break;
+        },
+        feedback: response.action?.payload?.nodeId 
+          ? `Re-rendering node ${response.action.payload.nodeId}...`
+          : '',
+        log: `Agent executed: re-render node ${response.action?.payload?.nodeId || 'unknown'}`
+      },
+      openPanel: {
+        handler: () => {
+          if (response.action?.payload?.panelName) {
+            stateManager.setUIState(prevState => ({
+              ...prevState,
+              activePanel: response.action.payload.panelName
+            }));
+          }
+        },
+        feedback: response.action?.payload?.panelName 
+          ? `Opening ${response.action.payload.panelName} panel...`
+          : '',
+        log: `Agent executed: open panel ${response.action?.payload?.panelName || 'unknown'}`
+      },
+      addNode: {
+        handler: () => {
+          if (response.action?.payload?.nodeType) {
+            stateManager.actions.addNode(response.action.payload.nodeType);
+          }
+        },
+        feedback: response.action?.payload?.nodeType
+          ? `Adding a new ${response.action.payload.nodeType} node...`
+          : '',
+        log: `Agent executed: add node ${response.action?.payload?.nodeType || 'unknown'}`
+      },
+      workflowTips: {
+        handler: () => {
+          const tips = [
+            '💡 Use Prompt nodes to describe what you want to generate',
+            '🎬 Connect nodes to create complex workflows',
+            '⏱️ The Timeline is where you arrange and edit your final output',
+            '🎨 Gallery shows all your generated assets'
+          ];
+          stateManager.actions.addAgentMessage('agent', `Here are some tips:\n${tips.join('\n')}`);
+        },
+        feedback: '',  // Extra feedback already added by handler
+        log: 'Agent executed: show workflow tips'
       }
+    };
+
+    const action = actionMapper[response.action.type];
+    
+    if (action) {
+      stateManager.actions.addAgentLog(action.log);
+      action.handler();
+      if (action.feedback) {
+        stateManager.actions.addAgentMessage('agent', action.feedback);
+      }
+    } else {
+      // Fallback for unknown actions
+      stateManager.actions.addAgentLog(`Agent suggested unknown action: ${response.action.type}`);
+      stateManager.actions.addAgentMessage('agent', `🤔 I suggested an action "${response.action.type}", but it's not yet implemented.`);
     }
   }
 
-  // Method to allow changing the provider
-  public setProvider(provider: AgentProvider) {
+  // Method to allow changing the provider (by ID from registry)
+  public setProvider(providerIdOrProvider: string | AgentProvider) {
+    let provider: AgentProvider;
+    
+    if (typeof providerIdOrProvider === 'string') {
+      const foundProvider = providerRegistry.get(providerIdOrProvider);
+      if (!foundProvider) {
+        console.error(`Provider not found: ${providerIdOrProvider}`);
+        return;
+      }
+      provider = foundProvider;
+    } else {
+      provider = providerIdOrProvider;
+      providerRegistry.register(provider);
+    }
+    
     this.currentProvider = provider;
     stateManager.actions.addAgentLog(`Agent provider changed to: ${provider.name}`);
   }

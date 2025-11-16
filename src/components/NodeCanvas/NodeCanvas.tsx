@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { stateManager, UIState, Node, Connection, WorkspaceSettings as WorkspaceSettingsType, PromptNodeProperties, OutputNodeProperties } from '../../core/stateManager';
+import { stateManager, UIState, Node, Connection, WorkspaceSettings as WorkspaceSettingsType, PromptNodeProperties, GenerativeNodeProperties } from '../../core/stateManager';
 import { collaborationService } from '../../core/CollaborationService'; // Import collaborationService
 
 interface NodeCanvasProps {
@@ -10,13 +10,16 @@ interface NodeCanvasProps {
 const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSettings }) => {
   const [uiState, setUiState] = useState<UIState>(stateManager.getUIState());
   const canvasRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [isConnecting, setIsConnecting] = useState<{ fromNodeId: string; fromOutput: string; } | null>(null);
   const [newConnectionPath, setNewConnectionPath] = useState<string | null>(null);
+  const [cursorPos, setCursorPos] = useState({ x: 0, y: 0 });
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [connectionHoveredId, setConnectionHoveredId] = useState<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = stateManager.subscribe((newUiState) => {
@@ -61,44 +64,45 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
       });
       setDragStart({ x: e.clientX, y: e.clientY });
     } else if (draggingNodeId) {
-      requestAnimationFrame(() => {
-        const dx = (e.clientX - dragStart.x) / uiState.canvasScale;
-        const dy = (e.clientY - dragStart.y) / uiState.canvasScale;
+      const dx = (e.clientX - dragStart.x) / uiState.canvasScale;
+      const dy = (e.clientY - dragStart.y) / uiState.canvasScale;
 
-        if (uiState.selectedNodeIds.includes(draggingNodeId)) {
-          // Move all selected nodes
-          uiState.selectedNodeIds.forEach(nodeId => {
-            const node = uiState.nodes.find(n => n.id === nodeId);
-            if (node) {
-              stateManager.actions.updateNode(nodeId, {
-                x: node.x + dx,
-                y: node.y + dy,
-              });
-            }
-          });
-        } else {
-          // Move only the dragged node
-          const node = uiState.nodes.find(n => n.id === draggingNodeId);
+      if (uiState.selectedNodeIds.includes(draggingNodeId)) {
+        // Move all selected nodes
+        uiState.selectedNodeIds.forEach(nodeId => {
+          const node = uiState.nodes.find(n => n.id === nodeId);
           if (node) {
-            stateManager.actions.updateNode(draggingNodeId, {
+            stateManager.actions.updateNode(nodeId, {
               x: node.x + dx,
               y: node.y + dy,
             });
           }
+        });
+      } else {
+        // Move only the dragged node
+        const node = uiState.nodes.find(n => n.id === draggingNodeId);
+        if (node) {
+          stateManager.actions.updateNode(draggingNodeId, {
+            x: node.x + dx,
+            y: node.y + dy,
+          });
         }
-        setDragStart({ x: e.clientX, y: e.clientY });
-      });
+      }
+      setDragStart({ x: e.clientX, y: e.clientY });
     } else if (isConnecting) {
-      requestAnimationFrame(() => {
-        const fromNode = uiState.nodes.find(n => n.id === isConnecting.fromNodeId);
-        if (fromNode) {
-          const fromX = fromNode.x + 200; // Assuming node width is 200
-          const fromY = fromNode.y + 45; // Assuming output is in the middle of the header
-          const toX = (e.clientX - uiState.canvasOffset.x) / uiState.canvasScale;
-          const toY = (e.clientY - uiState.canvasOffset.y) / uiState.canvasScale;
-          setNewConnectionPath(`M ${fromX} ${fromY} C ${fromX + 50} ${fromY} ${toX - 50} ${toY} ${toX} ${toY}`);
-        }
-      });
+      setCursorPos({ x: e.clientX, y: e.clientY });
+      const fromNode = uiState.nodes.find(n => n.id === isConnecting.fromNodeId);
+      if (fromNode && canvasRef.current) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const fromX = fromNode.x + 250; // Node width 250px
+        const fromY = fromNode.y + 55; // Middle of node header
+        const toX = (e.clientX - rect.left - uiState.canvasOffset.x) / uiState.canvasScale;
+        const toY = (e.clientY - rect.top - uiState.canvasOffset.y) / uiState.canvasScale;
+        
+        // Bezier curve for smooth connection
+        const path = `M ${fromX} ${fromY} C ${fromX + 80} ${fromY} ${toX - 80} ${toY} ${toX} ${toY}`;
+        setNewConnectionPath(path);
+      }
     }
   }, [isPanning, dragStart, uiState.canvasOffset, draggingNodeId, uiState.nodes, uiState.canvasScale, uiState.selectedNodeIds, isConnecting]);
 
@@ -147,6 +151,12 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
 
   const handleNodeMouseDown = (e: React.MouseEvent, nodeId: string) => {
     if (e.button === 0) { // Left mouse button
+      // Prevent dragging if clicking on buttons, inputs, or textareas
+      const target = e.target as HTMLElement;
+      if (target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+        return;
+      }
+
       setDraggingNodeId(nodeId);
       setDragStart({ x: e.clientX, y: e.clientY });
 
@@ -167,9 +177,17 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
 
   const handleCanvasContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
+    // Compute canvas relative coordinates so new nodes can be spawned where user clicked
+    const canvas = canvasRef.current;
+    const rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 } as DOMRect;
+    const canvasX = (e.clientX - rect.left - uiState.canvasOffset.x) / Math.max(uiState.canvasScale, 0.0001);
+    const canvasY = (e.clientY - rect.top - uiState.canvasOffset.y) / Math.max(uiState.canvasScale, 0.0001);
+
+    const pointer = { clientX: e.clientX, clientY: e.clientY, canvasX, canvasY };
+
     showContextMenu(e, [
-      { label: 'Add Prompt Node', action: 'add-node', payload: { type: 'Prompt' } },
-      { label: 'Add Output Node', action: 'add-node', payload: { type: 'Output' } },
+      { label: 'Add Prompt Node', action: 'add-node', payload: { type: 'Prompt', pointer } },
+      { label: 'Add Generative Node', action: 'add-node', payload: { type: 'Generative', pointer } },
       { label: 'Reset View', action: 'reset-view', payload: {} },
     ]);
   };
@@ -177,9 +195,19 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
   const handleNodeContextMenu = (e: React.MouseEvent, nodeId: string) => {
     e.preventDefault();
     e.stopPropagation();
+    // include pointer canvas coords so App can spawn nodes relative to node or at the click location
+    const canvas = canvasRef.current;
+    const rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 } as DOMRect;
+    const canvasX = (e.clientX - rect.left - uiState.canvasOffset.x) / Math.max(uiState.canvasScale, 0.0001);
+    const canvasY = (e.clientY - rect.top - uiState.canvasOffset.y) / Math.max(uiState.canvasScale, 0.0001);
+    const pointer = { clientX: e.clientX, clientY: e.clientY, canvasX, canvasY };
+
     showContextMenu(e, [
       { label: 'Duplicate Node', action: 'duplicate-node', payload: { nodeId } },
       { label: 'Delete Node', action: 'delete-node', payload: { nodeId } },
+      // offer to create a node in the same area
+      { label: 'Add Prompt Node Here', action: 'add-node', payload: { type: 'Prompt', pointer, nodeId } },
+      { label: 'Add Generative Node Here', action: 'add-node', payload: { type: 'Generative', pointer, nodeId } },
     ]);
   };
 
@@ -209,13 +237,37 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
       const toNode = uiState.nodes.find(n => n.id === conn.toNodeId);
       if (!fromNode || !toNode) return null;
 
-      const fromX = fromNode.x + 200; // Assuming node width is 200
-      const fromY = fromNode.y + 45; // Assuming output is in the middle of the header
+      const fromX = fromNode.x + 250; // Node width 250px
+      const fromY = fromNode.y + 55; // Middle of node header
       const toX = toNode.x;
-      const toY = toNode.y + 45; // Assuming input is in the middle of the header
+      const toY = toNode.y + 55; // Input connector position
 
-      const path = `M ${fromX} ${fromY} C ${fromX + 50} ${fromY} ${toX - 50} ${toY} ${toX} ${toY}`;
-      return <path key={conn.id} d={path} className="connection" />;
+      // Bezier curve for smooth connections
+      const path = `M ${fromX} ${fromY} C ${fromX + 80} ${fromY} ${toX - 80} ${toY} ${toX} ${toY}`;
+      const isHovered = connectionHoveredId === conn.id;
+      
+      return (
+        <g key={conn.id} onMouseEnter={() => setConnectionHoveredId(conn.id)} onMouseLeave={() => setConnectionHoveredId(null)}>
+          <path 
+            d={path} 
+            className={`connection ${isHovered ? 'highlighted' : ''}`}
+            style={{
+              stroke: isHovered ? '#3b82f6' : '#4a9eff',
+              strokeWidth: isHovered ? 3 : 2,
+              opacity: isHovered ? 1 : 0.8,
+              cursor: 'pointer',
+              transition: 'stroke 0.2s, stroke-width 0.2s, opacity 0.2s'
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              showContextMenu(e as any, [
+                { label: 'Delete Connection', action: 'delete-connection', payload: { connId: conn.id } },
+              ]);
+            }}
+          />
+        </g>
+      );
     });
   };
 
@@ -239,35 +291,132 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
       tabIndex={0} // Make the div focusable
     >
       <div id="canvas-focus-overlay"></div>
+      
       <div className="canvas-controls">
-        <button
-          className="control-btn"
-          onClick={() => {
-            uiState.selectedNodeIds.forEach(nodeId => {
-              stateManager.actions.deleteNode(nodeId);
-            });
-            stateManager.actions.setSelectedNodeIds([]);
-          }}
-          disabled={uiState.selectedNodeIds.length === 0}
-        >
-          Delete Selected
-        </button>
+        <div className="canvas-controls-group">
+          <button
+            className="control-btn zoom-in"
+            onClick={() => {
+              const newScale = Math.min(uiState.canvasScale * 1.2, 3);
+              stateManager.actions.setCanvasScale(newScale);
+            }}
+            title="Zoom In (Scroll Up)"
+          >
+            +
+          </button>
+          <button
+            className="control-btn zoom-out"
+            onClick={() => {
+              const newScale = Math.max(uiState.canvasScale / 1.2, 0.1);
+              stateManager.actions.setCanvasScale(newScale);
+            }}
+            title="Zoom Out (Scroll Down)"
+          >
+            −
+          </button>
+          <button
+            className="control-btn"
+            onClick={() => {
+              stateManager.actions.setCanvasScale(1);
+              stateManager.actions.setCanvasOffset({ x: 0, y: 0 });
+            }}
+            title="Reset View"
+          >
+            ⊙
+          </button>
+        </div>
+
+        <div className="canvas-controls-group">
+          <button
+            className="control-btn"
+            onClick={() => {
+              uiState.selectedNodeIds.forEach(nodeId => {
+                stateManager.actions.deleteNode(nodeId);
+              });
+              stateManager.actions.setSelectedNodeIds([]);
+            }}
+            disabled={uiState.selectedNodeIds.length === 0}
+            title="Delete Selected Nodes (Del)"
+          >
+            🗑
+          </button>
+        </div>
       </div>
+
+      <div className="canvas-info">
+        <span className="canvas-scale">Scale: {(uiState.canvasScale * 100).toFixed(0)}%</span>
+        <span className="canvas-hint">Middle Click to Pan | Scroll to Zoom | Shift+Click to Multi-Select</span>
+      </div>
+
+      {uiState.nodes.length === 0 && (
+        <div className="empty-canvas-state" style={{
+          position: 'absolute',
+          top: '50%',
+          left: '50%',
+          transform: 'translate(-50%, -50%)',
+          textAlign: 'center',
+          color: 'rgba(255, 255, 255, 0.6)',
+          fontSize: '16px',
+          pointerEvents: 'none',
+          zIndex: 1
+        }}>
+          <p>No nodes yet. Add a node to get started.</p>
+        </div>
+      )}
+
       <div
         className="canvas-transform-group"
         style={{
           transform: `scale(${uiState.canvasScale}) translate(${uiState.canvasOffset.x / uiState.canvasScale}px, ${uiState.canvasOffset.y / uiState.canvasScale}px)`,
         }}
       >
-        <svg className="connections-svg">
+        <svg 
+          ref={svgRef}
+          className="connections-svg"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '100%',
+            height: '100%',
+            pointerEvents: 'auto',
+            zIndex: 5
+          }}
+        >
+          <defs>
+            <marker id="arrowhead" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto">
+              <polygon points="0 0, 10 3, 0 6" fill="#4a9eff" />
+            </marker>
+          </defs>
           {renderConnections()}
-          {newConnectionPath && <path d={newConnectionPath} className="new-connection" />}
+          {newConnectionPath && (
+            <path 
+              d={newConnectionPath} 
+              className="new-connection"
+              style={{
+                stroke: '#3b82f6',
+                strokeWidth: 2,
+                fill: 'none',
+                strokeDasharray: '5 5',
+                opacity: 0.9
+              }}
+            />
+          )}
         </svg>
+
         {uiState.nodes.map(node => (
           <div
             key={node.id}
-            className={`node ${node.type.toLowerCase()} ${uiState.selectedNodeIds.includes(node.id) ? 'selected' : ''} ${isConnecting && hoveredNodeId === node.id ? 'highlight' : ''}`}
-            style={{ top: node.y, left: node.x, zIndex: uiState.selectedNodeIds.includes(node.id) ? 10 : 1 }}
+            className={`node ${node.type.toLowerCase()} ${
+              uiState.selectedNodeIds.includes(node.id) ? 'selected' : ''
+            } ${
+              isConnecting && hoveredNodeId === node.id && node.type !== isConnecting.fromNodeId && node.type !== 'Prompt' ? 'highlight' : ''
+            }`}
+            style={{ 
+              top: `${node.y}px`, 
+              left: `${node.x}px`, 
+              zIndex: uiState.selectedNodeIds.includes(node.id) ? 10 : 1 
+            }}
             onMouseDown={(e) => handleNodeMouseDown(e, node.id)}
             onContextMenu={(e) => handleNodeContextMenu(e, node.id)}
             onDoubleClick={() => setRenamingNodeId(node.id)}
@@ -282,52 +431,134 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                   onBlur={() => setRenamingNodeId(null)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
-                      stateManager.actions.updateNode(node.id, { type: (e.target as HTMLInputElement).value as 'Prompt' | 'Output' });
+                      stateManager.actions.updateNode(node.id, { type: (e.target as HTMLInputElement).value as 'Prompt' | 'Generative' });
                       setRenamingNodeId(null);
                     }
                   }}
                   autoFocus
+                  className="node-name-input"
                 />
               ) : (
                 <h4>{node.type}</h4>
               )}
-              <button className="delete-node-btn" data-tooltip="Delete Node" onClick={() => stateManager.actions.deleteNode(node.id)}>&times;</button>
+              <button 
+                className="delete-node-btn" 
+                data-tooltip="Delete Node" 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  stateManager.actions.deleteNode(node.id);
+                }}
+              >
+                ×
+              </button>
             </div>
+
             <div className="node-body">
               {node.type === 'Prompt' && (
                 <textarea
-                  defaultValue={(node.properties as any).promptText}
-                  placeholder="Describe scene..."
+                  defaultValue={(node.properties as any).promptText || ''}
+                  placeholder="Describe your scene..."
                   onChange={(e) => stateManager.actions.updateNode(node.id, { properties: { promptText: e.target.value } })}
+                  className="prompt-textarea"
                 />
               )}
-              {node.type === 'Output' && (
-                <div className="output-preview">
-                  {(node.properties as OutputNodeProperties).thumbnail ? (
-                    <img src={(node.properties as OutputNodeProperties).thumbnail} alt="Generated Asset" style={{ maxWidth: '100%', height: 'auto' }} />
+              {node.type === 'Generative' && (
+                <div className="generative-preview">
+                  {(node.properties as GenerativeNodeProperties).thumbnail ? (
+                    <img src={(node.properties as GenerativeNodeProperties).thumbnail} alt="Generated Asset" style={{ maxWidth: '100%', height: 'auto', borderRadius: 4 }} />
                   ) : (
-                    'No asset yet'
+                    <div className="no-asset-placeholder">No asset generated</div>
+                  )}
+                  {/* Show spinner overlay when the generation is in progress */}
+                  {(node.properties as GenerativeNodeProperties).generationStatus === 'generating' && (
+                    <div className="generative-spinner-overlay">
+                      <div className="spinner" aria-hidden="true"></div>
+                    </div>
                   )}
                 </div>
               )}
             </div>
+
             <div className="node-footer">
               {node.type === 'Prompt' && (
-                  <button
-                    className="node-action-btn"
-                    onClick={() => stateManager.actions.generateAssetFromPrompt(node.id)}
-                    disabled={!(node.properties as PromptNodeProperties).promptText}
-                  >
-                    Generate
-                  </button>
+                <button
+                  className="node-action-btn generate-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stateManager.actions.generateAssetFromPrompt(node.id);
+                  }}
+                  disabled={!(node.properties as PromptNodeProperties).promptText}
+                  title="Generate Asset from Prompt"
+                >
+                  ✨ Generate
+                </button>
               )}
-              {node.type === 'Output' && <button>Send to Timeline</button>}
+              {node.type === 'Generative' && (
+                <button 
+                  className="node-action-btn send-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                  }}
+                  title="Send to Timeline"
+                >
+                  → Timeline
+                </button>
+              )}
             </div>
+
+            {/* Connection Points */}
             <div className="node-inputs">
-              {node.type !== 'Prompt' && <div className="node-input" data-tooltip="Input" onMouseUp={(e) => handleInputMouseUp(e, node.id, 'input')}></div>}
+              {node.type !== 'Prompt' && (
+                <div 
+                  className="node-input" 
+                  data-tooltip="Input" 
+                  onMouseUp={(e) => handleInputMouseUp(e, node.id, 'input')}
+                  style={{
+                    position: 'absolute',
+                    left: '-7px',
+                    top: '55px',
+                    width: '14px',
+                    height: '14px',
+                    backgroundColor: '#3b82f6',
+                    border: '2px solid #1f2937',
+                    borderRadius: '50%',
+                    cursor: 'crosshair',
+                    zIndex: 100,
+                    transition: 'all 0.2s',
+                    ...(isConnecting && hoveredNodeId === node.id ? {
+                      backgroundColor: '#60a5fa',
+                      boxShadow: '0 0 8px rgba(59, 130, 246, 0.8)'
+                    } : {})
+                  }}
+                />
+              )}
             </div>
+
             <div className="node-outputs">
-              {node.type !== 'Output' && <div className="node-output" data-tooltip="Output" onMouseDown={(e) => handleOutputMouseDown(e, node.id, 'output')}></div>}
+              {(node.type === 'Prompt' || node.type === 'Generative') && (
+                <div 
+                  className="node-output" 
+                  data-tooltip={node.type === 'Prompt' ? 'Prompt Output' : 'Generated Asset Output'}
+                  onMouseDown={(e) => handleOutputMouseDown(e, node.id, 'output')}
+                  style={{
+                    position: 'absolute',
+                    right: '-7px',
+                    top: '55px',
+                    width: '14px',
+                    height: '14px',
+                    backgroundColor: node.type === 'Prompt' ? '#8b5cf6' : '#10b981',
+                    border: '2px solid #1f2937',
+                    borderRadius: '50%',
+                    cursor: 'crosshair',
+                    zIndex: 100,
+                    transition: 'all 0.2s',
+                    ...(isConnecting?.fromNodeId === node.id ? {
+                      backgroundColor: node.type === 'Prompt' ? '#a78bfa' : '#34d399',
+                      boxShadow: node.type === 'Prompt' ? '0 0 12px rgba(139, 92, 246, 1)' : '0 0 12px rgba(16, 185, 129, 1)'
+                    } : {})
+                  }}
+                />
+              )}
             </div>
           </div>
         ))}

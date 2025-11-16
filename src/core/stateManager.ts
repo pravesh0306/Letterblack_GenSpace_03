@@ -2,7 +2,7 @@
 // Manages the application's persistent state using localStorage.
 
 import { eventBus, ErrorEvent as CustomErrorEvent } from './eventBus';
-import { validateTimeline, validateProjectSchema } from './validator';
+import { validateProjectSchema } from './validator';
 
 // ─── Interfaces & Types ───
 export interface ChatMessage {
@@ -97,16 +97,18 @@ export interface PromptNodeProperties {
     promptText: string;
 }
 
-export interface OutputNodeProperties {
+export interface GenerativeNodeProperties {
     generatedAssetId?: string;
     thumbnail?: string;
+    generationModel?: string;
+    generationStatus?: 'idle' | 'generating' | 'complete' | 'error';
 }
 
-export type NodeProperties = PromptNodeProperties | OutputNodeProperties;
+export type NodeProperties = PromptNodeProperties | GenerativeNodeProperties;
 
 export interface Node {
     id: string;
-    type: 'Prompt' | 'Output'; // Add other node types later
+    type: 'Prompt' | 'Generative'; // Node types for AI content generation
     x: number;
     y: number;
     properties: NodeProperties;
@@ -267,7 +269,7 @@ export const AudioUtils = {
 // import { version as APP_VERSION } from '../../package.json';
 const APP_VERSION = "1.0.0-release";
 
-const LOCAL_STORAGE_GALLERY_KEY = 'gallery';
+
 const LOCAL_STORAGE_SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed';
 const LOCAL_STORAGE_AGENT_LOGS_COLLAPSED_KEY = 'agent-logs-collapsed';
 const LOCAL_STORAGE_AGENT_PANEL_OPEN_KEY = 'agent-panel-open'; // New
@@ -314,10 +316,7 @@ const getDefaultUIState = (): UIState => ({
         gridVisible: true,
         safeZoneVisible: false,
     },
-    nodes: [
-        { id: 'node-1', type: 'Prompt', x: 100, y: 100, properties: { promptText: 'A beautiful landscape' } },
-        { id: 'node-2', type: 'Output', x: 400, y: 100, properties: {} },
-    ],
+    nodes: [],
     selectedNodeIds: [],
     canvasOffset: { x: 0, y: 0 },
     canvasScale: 1,
@@ -345,9 +344,7 @@ const getDefaultUIState = (): UIState => ({
         { id: 'sb-clip-2', assetId: 'asset-2', thumbnail: 'https://via.placeholder.com/150' },
         { id: 'sb-clip-3', assetId: 'asset-3', thumbnail: 'https://via.placeholder.com/150' },
     ],
-    connections: [
-        { id: 'conn-1', fromNodeId: 'node-1', fromOutput: 'output', toNodeId: 'node-2', toInput: 'input' },
-    ],
+    connections: [],
     selectedClipId: null,
     selectedAssetId: null,
     timelineOpen: true, // Default to open
@@ -582,6 +579,16 @@ export const stateManager = {
 
             stateManager.actions.addAgentLog(`Asset generation started for node ${nodeId} with prompt: "${prompt}"`);
             UI.Feedback.showToast('Generation started...', 'info');
+            // Mark connected Generative nodes as generating for UI feedback
+            const connectionsFromThisNode = uiState.connections.filter(conn => conn.fromNodeId === node.id);
+            connectionsFromThisNode.forEach(conn => {
+                const targetNode = uiState.nodes.find(n => n.id === conn.toNodeId);
+                if (targetNode && targetNode.type === 'Generative') {
+                    stateManager.actions.updateNode(targetNode.id, {
+                        properties: { ...targetNode.properties, generationStatus: 'generating' }
+                    });
+                }
+            });
 
             try {
                 // Dynamically import AICore to avoid circular dependencies if AICore imports stateManager
@@ -601,15 +608,15 @@ export const stateManager = {
                 stateManager.actions.addAsset(newAsset); // Add to global assets
                 stateManager.actions.updateNode(node.id, { assets: [...(node.assets || []), newAsset] }); // Link to prompt node
 
-                // Propagate asset to connected output nodes
+                // Propagate asset to connected generative nodes
                 const connectionsFromThisNode = uiState.connections.filter(conn => conn.fromNodeId === node.id);
                 connectionsFromThisNode.forEach(conn => {
                     const targetNode = uiState.nodes.find(n => n.id === conn.toNodeId);
-                    if (targetNode && targetNode.type === 'Output') {
+                    if (targetNode && targetNode.type === 'Generative') {
                         stateManager.actions.updateNode(targetNode.id, {
-                            properties: { ...targetNode.properties, generatedAssetId: newAsset.id, thumbnail: newAsset.thumbnail } // Add asset info to output node
+                            properties: { ...targetNode.properties, generatedAssetId: newAsset.id, thumbnail: newAsset.thumbnail, generationStatus: 'complete' }
                         });
-                        stateManager.actions.addAgentLog(`Asset ${newAsset.id} propagated to Output node ${targetNode.id}.`);
+                        stateManager.actions.addAgentLog(`Asset ${newAsset.id} propagated to Generative node ${targetNode.id}.`);
                     }
                 });
 
@@ -621,9 +628,27 @@ export const stateManager = {
 
             } catch (error) {
                 console.error('Error during asset generation:', error);
+                // Add a UI-level error for unit tests and to show it in the UI
+                stateManager.actions.addError({
+                    type: 'system',
+                    message: `Asset generation failed for node ${node.id}: ${error?.message ?? String(error)}`,
+                    context: error,
+                    timestamp: Date.now()
+                });
+                stateManager.actions.addAgentLog(`Asset generation failed for node ${node.id}: ${error?.message ?? String(error)}`);
+                // If generation fails, mark connected generative nodes as error
+                const connectionsFromThisNodeErr = uiState.connections.filter(conn => conn.fromNodeId === node.id);
+                connectionsFromThisNodeErr.forEach(conn => {
+                    const targetNodeErr = uiState.nodes.find(n => n.id === conn.toNodeId);
+                    if (targetNodeErr && targetNodeErr.type === 'Generative') {
+                        stateManager.actions.updateNode(targetNodeErr.id, {
+                            properties: { ...targetNodeErr.properties, generationStatus: 'error' }
+                        });
+                    }
+                });
                 eventBus.emit('error', {
                     type: 'system',
-                    message: `Asset generation failed for node ${node.id}: ${error.message}`,
+                    message: `Asset generation failed for node ${node.id}: ${error?.message ?? String(error)}`,
                     context: error,
                 });
                 UI.Feedback.showToast('Generation failed. Check System Logs.', 'error');
@@ -655,9 +680,9 @@ export const stateManager = {
             }, 1000);
         },
         // Placeholder for actions used by Quick Tools that might still interact with other parts
-        exportTimeline: async () => {
+        exportTimeline: () => {
             // Open export modal for video rendering
-            eventBus.emit('openExportModal');
+            eventBus.emit('openExportModal', undefined);
         },
         
         // NEW: Export project state as JSON (separate from video export)
@@ -793,8 +818,8 @@ export const stateManager = {
                             { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } }
                          ];
                          break;
-                     case 'Live Agent':
-                         // Agent won't respond with a new message if the Live Agent panel itself is the context
+                     case 'Auto Agents':
+                         // Agent won't respond with a new message if the Auto Agents panel itself is the context
                          break;
                      case 'Gallery':
                          agentMessage = 'You are now in the Gallery. I can help you manage your assets here.';
@@ -807,7 +832,7 @@ export const stateManager = {
                      default:
                          agentMessage = `You've navigated to ${context}. How can I assist you with this?`;
                  }
-                 if (agentMessage && context !== 'Live Agent') { // Prevent redundant message if switching to Live Agent tab
+                 if (agentMessage && context !== 'Auto Agents') { // Prevent redundant message if switching to Auto Agents tab
                     stateManager.actions.addAgentMessage('agent', agentMessage, agentActions);
                  }
             }

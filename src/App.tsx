@@ -2,13 +2,10 @@ import React, { useEffect, useState, useRef, useCallback, lazy, Suspense } from 
 import Header from './components/Header/Header';
 import Sidebar from './components/Sidebar/Sidebar';
 import NodeCanvas from './components/NodeCanvas/NodeCanvas';
-import RightPanel from './components/RightPanel/RightPanel';
 import WorkspaceSettings from './components/WorkspaceSettings/WorkspaceSettings';
 import Storyboard from './components/Storyboard/Storyboard';
-// import Timeline from './components/Timeline/Timeline'; // Lazy loaded
-// import Gallery from './components/Gallery/Gallery'; // Lazy loaded
-// import LiveAgent from './components/LiveAgent/LiveAgent'; // Lazy loaded
-
+import Modal from './components/Modal/Modal';
+import SystemLogsModal from './components/SystemLogsModal/SystemLogsModal';
 // Lazy loaded components
 const Gallery = lazy(() => import('./components/Gallery/Gallery'));
 const LiveAgent = lazy(() => import('./components/LiveAgent/LiveAgent'));
@@ -16,13 +13,11 @@ const Timeline = lazy(() => import('./components/Timeline/Timeline'));
 const ExportModal = lazy(() => import('./components/ExportModal/ExportModal'));
 
 // Import state management and event bus
-import { stateManager, UIState, AgentState, GalleryAsset } from './core/stateManager';
+import { stateManager, UIState, AgentState, GalleryAsset, PromptNodeProperties, GenerativeNodeProperties } from './core/stateManager';
+import { eventBus, ErrorEvent } from './core/eventBus';
 import { AICore } from './core/apiHandler'; // Import AICore for testing
-import Modal from './components/Modal/Modal';
-import SystemLogsModal from './components/SystemLogsModal/SystemLogsModal';
-import { eventBus, ErrorEvent as CustomErrorEvent } from './core/eventBus';
-import { debounce } from './core/utils';
 import { UI } from './utils/toast';
+import { debounce } from './utils/async';
 import * as axe from 'axe-core'; // Import axe-core
 import { useUIEvents } from './hooks/useUIEvents';
 
@@ -32,7 +27,6 @@ interface PerformanceMemory {
   totalJSHeapSize: number;
   jsHeapSizeLimit: number;
 }
-
 interface ExtendedPerformance extends Performance {
   memory?: PerformanceMemory;
 }
@@ -48,18 +42,16 @@ const App: React.FC = () => {
   const [isSystemLogsModalOpen, setIsSystemLogsModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [showTestButtons, setShowTestButtons] = useState(false);
+  const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
+  const [assetToRename, setAssetToRename] = useState<{ nodeId: string; assetId: string; currentName: string } | null>(null);
+  const [newAssetName, setNewAssetName] = useState('');
   const [fps, setFps] = useState(0);
   const [memoryUsage, setMemoryUsage] = useState(0);
   
   // Lightbox state
-  const [showLightbox, setShowLightbox] = useState(false);
   const [lightboxContent, setLightboxContent] = useState<{ src: string; type: 'image' | 'video' | 'audio' } | null>(null);
+  const [showLightbox, setShowLightbox] = useState(false);
   const previouslyFocusedElement = useRef<HTMLElement | null>(null);
-  
-  // Body scroll lock for lightbox
-  useEffect(() => {
-    document.body.style.overflow = showLightbox ? 'hidden' : '';
-  }, [showLightbox]);
   
   // Context menu state
   const [isContextMenuVisible, setIsContextMenuVisible] = useState(false);
@@ -69,20 +61,22 @@ const App: React.FC = () => {
   
   const lastFrameTime = useRef(performance.now());
   const frameCount = useRef(0);
-  
+
   // Use UI events hook
   useUIEvents();
 
   // Debounced save function
-  const debouncedSave = useCallback(debounce((state: UIState) => {
-    localStorage.setItem('LB_AutoSave', JSON.stringify(state));
-    setIsSaved(true);
-  }, 1500), []);
+  const debouncedSave = useCallback(
+    debounce((state: UIState) => {
+      localStorage.setItem('LB_AutoSave', JSON.stringify(state));
+      setIsSaved(true);
+    }, 1500),
+    []
+  );
 
   // Performance monitoring useEffect
   useEffect(() => {
     let animationFrameId: number;
-
     const monitorPerformance = (currentTime: DOMHighResTimeStamp) => {
       frameCount.current++;
       const deltaTime = currentTime - lastFrameTime.current;
@@ -92,17 +86,15 @@ const App: React.FC = () => {
         frameCount.current = 0;
         lastFrameTime.current = currentTime;
       }
-
+      
       const extendedPerformance = performance as ExtendedPerformance;
       if (extendedPerformance.memory) { // Check if performance.memory is available
         setMemoryUsage(Math.round(extendedPerformance.memory.usedJSHeapSize / (1024 * 1024))); // MB
       }
-
+      
       animationFrameId = requestAnimationFrame(monitorPerformance);
     };
-
     animationFrameId = requestAnimationFrame(monitorPerformance);
-
     return () => {
       cancelAnimationFrame(animationFrameId);
     };
@@ -126,6 +118,90 @@ const App: React.FC = () => {
     });
   }, [uiState.sidebarOpen]);
 
+  // Event handlers - defined at component level before useEffect
+  const handleNodeAdded = useCallback((data: { type: string }) => {
+    stateManager.actions.addAgentLog(`Node added: ${data.type}`);
+  }, []);
+
+  const handleTimelineUpdated = useCallback(debounce((message: string) => {
+    stateManager.actions.addAgentLog(message);
+  }, 500), []);
+
+  const handleAssetCreated = useCallback((data: { nodeId: string }) => {
+    stateManager.actions.addAgentLog(`Asset created for node: ${data.nodeId}`);
+  }, []);
+
+  const handleExportStarted = useCallback(() => {
+    stateManager.actions.addAgentLog('Export started...');
+  }, []);
+
+  const handleExportFinished = useCallback(() => {
+    stateManager.actions.addAgentLog('Export finished.');
+  }, []);
+
+  const handleWorkspaceSettingsChanged = useCallback((settings: any) => {
+    const changedSettings = Object.keys(settings).map(key => `${key}: ${settings[key]}`).join(', ');
+    stateManager.actions.addAgentLog(`Workspace settings changed: ${changedSettings}`);
+  }, []);
+
+  const handleAgentLog = useCallback((message: string) => {
+    stateManager.actions.addAgentLog(message);
+  }, []);
+
+  const handleTimelineUpdate = useCallback((message: string) => {
+    stateManager.actions.addAgentLog(message);
+  }, []);
+
+  const handleGenerationStarted = useCallback((payload: { model: string; prompt?: string; nodeId?: string }) => {
+    const msg = `Generation started using model: ${payload?.model || 'unknown'}` + (payload?.prompt ? `; prompt: "${String(payload.prompt).slice(0, 60)}"` : '');
+    stateManager.actions.addAgentLog(msg);
+    UI.Feedback.showToast('AI generation started...', 'info');
+  }, []);
+
+  const handleGenerationFinished = useCallback((asset: any) => {
+    stateManager.actions.addAgentLog(`Generation finished: ${asset?.id ?? 'unknown'}`);
+    UI.Feedback.showToast('AI generation finished.', 'success');
+  }, []);
+
+  const handleWorkspaceSettingChange = useCallback((message: string) => {
+    stateManager.actions.addAgentLog(message);
+  }, []);
+
+  const handleError = useCallback((error: ErrorEvent) => {
+    // 1. Show toast
+    const toastType = error.type === 'critical' || error.type === 'validation' ? 'error' : 'info';
+    UI.Feedback.showToast(error.message, toastType);
+    // 2. Log to agent
+    stateManager.actions.addAgentLog(`Error (${error.type}): ${error.message}`);
+    // 3. Log to console
+    console.error(`[${error.type}] ${error.message}`, error.context || '');
+    // 4. Add to stateManager errors
+    stateManager.actions.addError(error);
+  }, []);
+
+  const handleConfirmDeleteNodeWithAssets = useCallback((payload: { nodeId: string; message: string }) => {
+    setNodeToDeleteWithAssets(payload);
+    setIsDeleteWithAssetsModalOpen(true);
+  }, []);
+
+  const handleToggleSystemLogsModal = useCallback(() => {
+    setIsSystemLogsModalOpen(prev => !prev);
+  }, []);
+
+  const handleOpenExportModal = useCallback(() => {
+    setIsExportModalOpen(true);
+  }, []);
+
+  const handleProjectExport = useCallback((message: string) => {
+    stateManager.actions.addAgentLog(message);
+    UI.Feedback.showToast(message, 'success');
+    stateManager.actions.addAgentMessage('agent', 'Your project has been successfully exported. Would you like to do anything else?', [
+      { label: 'Start New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
+      { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } }
+    ]);
+  }, []);
+
+  // State manager subscription
   useEffect(() => {
     const unsubscribe = stateManager.subscribe((newUiState, newAgentState) => {
       setUiState(newUiState);
@@ -137,7 +213,6 @@ const App: React.FC = () => {
     // Load existing project from localStorage
     const autoSavedProject = localStorage.getItem('LB_AutoSave');
     const manuallySavedProject = localStorage.getItem('LB_Project');
-
     let projectToLoad = null;
     let recoveryMessage = '';
 
@@ -155,100 +230,75 @@ const App: React.FC = () => {
     }
 
     if (projectToLoad) {
-      if (window.confirm(recoveryMessage || 'Restore previous session?')) {
-        stateManager.setUIState(JSON.parse(projectToLoad));
-        UI.Feedback.showToast('Session restored.', 'success');
-      } else if (manuallySavedProject && projectToLoad !== manuallySavedProject) {
-        // If user declined auto-save, and a manual save exists and is different, load manual save
-        stateManager.setUIState(JSON.parse(manuallySavedProject));
-        UI.Feedback.showToast('Loaded manually saved project.', 'info');
+      try {
+        const parsedProject = JSON.parse(projectToLoad);
+        
+        if (parsedProject && typeof parsedProject === 'object') {
+          if (window.confirm(recoveryMessage || 'Restore previous session?')) {
+            stateManager.setUIState(parsedProject);
+            UI.Feedback.showToast('Session restored.', 'success');
+          } else if (manuallySavedProject && projectToLoad !== manuallySavedProject) {
+            // If user declined auto-save, and a manual save exists and is different, load manual save
+            const parsedManualProject = JSON.parse(manuallySavedProject);
+            if (parsedManualProject && typeof parsedManualProject === 'object') {
+              stateManager.setUIState(parsedManualProject);
+              UI.Feedback.showToast('Loaded manually saved project.', 'info');
+            } else {
+              throw new Error('Invalid manual save data structure');
+            }
+          }
+        } else {
+          throw new Error('Invalid project data structure');
+        }
+      } catch (error) {
+        console.error('Failed to restore project from localStorage:', error);
+        UI.Feedback.showToast('Failed to restore saved session. Starting fresh.', 'error');
+        // Clear corrupted data
+        localStorage.removeItem('LB_AutoSave');
+        if (projectToLoad === manuallySavedProject) {
+          localStorage.removeItem('LB_Project');
+        }
+        stateManager.actions.addAgentLog('Failed to restore saved session due to corrupted data.');
       }
     }
 
-    // Global UI Hooks
-    eventBus.on('nodeAdded', (data: { type: string }) => {
-      stateManager.actions.addAgentLog(`Node added: ${data.type}`);
-    });
-    eventBus.on('timelineUpdated', debounce((message: string) => {
-      stateManager.actions.addAgentLog(message);
-    }, 500));
-    eventBus.on('assetCreated', (data: { nodeId: string }) => {
-      stateManager.actions.addAgentLog(`Asset created for node: ${data.nodeId}`);
-    });
-    eventBus.on('exportStarted', () => {
-      stateManager.actions.addAgentLog('Export started...');
-    });
-    eventBus.on('exportFinished', () => {
-      stateManager.actions.addAgentLog('Export finished.');
-    });
-    eventBus.on('workspaceSettingsChanged', (settings: any) => {
-      const changedSettings = Object.keys(settings).map(key => `${key}: ${settings[key]}`).join(', ');
-      stateManager.actions.addAgentLog(`Workspace settings changed: ${changedSettings}`);
-    });
-
-    eventBus.on('agentLog', (message: string) => {
-      stateManager.actions.addAgentLog(message);
-    });
-    eventBus.on('timelineUpdate', (message: string) => {
-      stateManager.actions.addAgentLog(message);
-    });
-    eventBus.on('workspaceSettingChange', (message: string) => {
-      stateManager.actions.addAgentLog(message);
-    });
-    eventBus.on('error', (error: CustomErrorEvent) => {
-      // 1. Show toast
-      const toastType = (error.type === 'critical' || error.type === 'validation') ? 'error' : 'info';
-      UI.Feedback.showToast(error.message, toastType);
-
-      // 2. Log to agent
-      stateManager.actions.addAgentLog(`Error (${error.type}): ${error.message}`);
-
-      // 3. Log to console
-      console.error(`[${error.type}] ${error.message}`, error.context || '');
-
-      // 4. Add to stateManager errors
-      stateManager.actions.addError(error);
-    });
-
-    eventBus.on('confirmDeleteNodeWithAssets', (payload: { nodeId: string; message: string }) => {
-      setNodeToDeleteWithAssets(payload);
-      setIsDeleteWithAssetsModalOpen(true);
-    });
-
-    eventBus.on('toggleSystemLogsModal', () => {
-      setIsSystemLogsModalOpen(prevState => !prevState);
-    });
-
-    eventBus.on('openExportModal', () => {
-      setIsExportModalOpen(true);
-    });
-
-    eventBus.on('projectExport', (message: string) => {
-      stateManager.actions.addAgentLog(message);
-      UI.Feedback.showToast(message, 'success'); // Now UI.Feedback is available globally
-      stateManager.actions.addAgentMessage('agent', 'Your project has been successfully exported. Would you like to do anything else?', [
-        { label: 'Start New Node', type: 'addNode', payload: { nodeType: 'Generative' } },
-        { label: 'View Gallery', type: 'openPanel', payload: { panelName: 'Gallery' } }
-      ]);
-    });
-
+    eventBus.on('nodeAdded', handleNodeAdded);
+    eventBus.on('timelineUpdated', handleTimelineUpdated);
+    eventBus.on('assetCreated', handleAssetCreated);
+    eventBus.on('exportStarted', handleExportStarted);
+    eventBus.on('exportFinished', handleExportFinished);
+    eventBus.on('workspaceSettingsChanged', handleWorkspaceSettingsChanged);
+    eventBus.on('agentLog', handleAgentLog);
+    eventBus.on('timelineUpdate', handleTimelineUpdate);
+    eventBus.on('generationStarted', handleGenerationStarted);
+    eventBus.on('generationFinished', handleGenerationFinished);
+    eventBus.on('workspaceSettingChange', handleWorkspaceSettingChange);
+    eventBus.on('error', handleError);
+    eventBus.on('confirmDeleteNodeWithAssets', handleConfirmDeleteNodeWithAssets);
+    eventBus.on('toggleSystemLogsModal', handleToggleSystemLogsModal);
+    eventBus.on('openExportModal', handleOpenExportModal);
+    eventBus.on('projectExport', handleProjectExport);
 
     return () => {
       unsubscribe();
-      eventBus.off('nodeAdded', () => {});
-      eventBus.off('timelineUpdated', () => {});
-      eventBus.off('assetCreated', () => {});
-      eventBus.off('exportStarted', () => {});
-      eventBus.off('exportFinished', () => {});
-      eventBus.off('workspaceSettingsChanged', () => {});
-      eventBus.off('agentLog', () => {}); // Clean up event bus listeners
-      eventBus.off('timelineUpdate', () => {});
-      eventBus.off('workspaceSettingChange', () => {});
-      eventBus.off('projectExport', () => {});
-      eventBus.off('error', () => {});
-      eventBus.off('confirmDeleteNodeWithAssets', () => {});
+      eventBus.off('nodeAdded', handleNodeAdded);
+      eventBus.off('timelineUpdated', handleTimelineUpdated);
+      eventBus.off('assetCreated', handleAssetCreated);
+      eventBus.off('exportStarted', handleExportStarted);
+      eventBus.off('exportFinished', handleExportFinished);
+      eventBus.off('workspaceSettingsChanged', handleWorkspaceSettingsChanged);
+      eventBus.off('agentLog', handleAgentLog);
+      eventBus.off('timelineUpdate', handleTimelineUpdate);
+      eventBus.off('workspaceSettingChange', handleWorkspaceSettingChange);
+      eventBus.off('error', handleError);
+      eventBus.off('generationStarted', handleGenerationStarted);
+      eventBus.off('generationFinished', handleGenerationFinished);
+      eventBus.off('confirmDeleteNodeWithAssets', handleConfirmDeleteNodeWithAssets);
+      eventBus.off('toggleSystemLogsModal', handleToggleSystemLogsModal);
+      eventBus.off('openExportModal', handleOpenExportModal);
+      eventBus.off('projectExport', handleProjectExport);
     };
-  }, [debouncedSave, agentState.chatHistory.length]);
+  }, [debouncedSave, handleNodeAdded, handleTimelineUpdated, handleAssetCreated, handleExportStarted, handleExportFinished, handleWorkspaceSettingsChanged, handleAgentLog, handleTimelineUpdate, handleWorkspaceSettingChange, handleError, handleConfirmDeleteNodeWithAssets, handleToggleSystemLogsModal, handleOpenExportModal, handleProjectExport]);
 
   // Lightbox Functions
   const openLightbox = useCallback((src: string, type: 'image' | 'video' | 'audio') => {
@@ -272,7 +322,6 @@ const App: React.FC = () => {
     );
     const firstElement = focusableElements[0];
     const lastElement = focusableElements[focusableElements.length - 1];
-
     if (e.key === 'Tab') {
       if (e.shiftKey) {
         if (document.activeElement === firstElement) {
@@ -293,14 +342,12 @@ const App: React.FC = () => {
     e.preventDefault();
     setIsContextMenuVisible(true);
     setContextMenuItems(items);
-
     // Initial position
     let x = e.clientX;
     let y = e.clientY;
     setContextMenuPosition({ x, y });
-
     // Adjust position after render using ref for accurate measurement
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       if (contextMenuRef.current) {
         const rect = contextMenuRef.current.getBoundingClientRect();
         const { innerWidth, innerHeight } = window;
@@ -308,7 +355,7 @@ const App: React.FC = () => {
         if (y + rect.height > innerHeight) y = innerHeight - rect.height - 5;
         setContextMenuPosition({ x, y });
       }
-    }, 0);
+    });
   }, []);
 
   const hideContextMenu = useCallback(() => {
@@ -322,7 +369,6 @@ const App: React.FC = () => {
       case 'download-gallery-asset':
         const galleryAssets: GalleryAsset[] = JSON.parse(localStorage.getItem('gallery') || '[]');
         const asset = galleryAssets.find(a => a.id === payload.assetId);
-
         if (asset) {
           const link = document.createElement('a');
           link.href = asset.thumbnail;
@@ -338,28 +384,55 @@ const App: React.FC = () => {
         }
         break;
       case 'add-node':
+        // If context menu provided canvas coordinates, spawn node at that position
+        const px = payload?.pointer?.canvasX;
+        const py = payload?.pointer?.canvasY;
+        const spawnX = typeof px === 'number' ? px : 150;
+        const spawnY = typeof py === 'number' ? py : 150;
+
+        // Choose default properties based on node type
+        const defaultProperties: PromptNodeProperties | GenerativeNodeProperties = payload?.type === 'Generative'
+          ? ({ generationStatus: 'idle' } as GenerativeNodeProperties)
+          : ({ promptText: 'New Prompt' } as PromptNodeProperties);
+
+        // If the context menu action includes a nodeId, attempt to place the new node adjacent
+        // to the referenced node (to the right and slightly lower) so it doesn't overlap the original
+        if (payload?.nodeId) {
+          const refNode = stateManager.getUIState().nodes.find(n => n.id === payload.nodeId);
+          if (refNode) {
+            const offset = 260; // 250 width + 10px spacing
+            const verticalOffset = 20;
+            stateManager.actions.addNode({
+              id: `node-${Date.now()}`,
+              type: payload.type,
+              x: refNode.x + offset,
+              y: refNode.y + verticalOffset,
+              properties: defaultProperties,
+            });
+            break;
+          }
+        }
+
         stateManager.actions.addNode({
           id: `node-${Date.now()}`,
           type: payload.type,
-          x: 150,
-          y: 150,
-          properties: { promptText: 'New Prompt' },
+          x: spawnX,
+          y: spawnY,
+          properties: defaultProperties,
         });
         break;
       case 'delete-node':
         setNodeToDelete(payload.nodeId);
         setIsDeleteModalOpen(true);
         break;
-      case 'duplicate-node':
-        stateManager.actions.duplicateNode(payload.nodeId);
-        break;
       case 'rename-asset':
-        const newName = prompt('Enter new name for the asset:');
-        if (newName) {
-          const node = uiState.nodes.find(n => n.assets?.some(a => a.id === payload.assetId));
-          if (node) {
-            const newAssets = node.assets?.map(a => a.id === payload.assetId ? { ...a, name: newName } : a);
-            stateManager.actions.updateNode(node.id, { assets: newAssets });
+        const nodeForRename = uiState.nodes.find(n => n.assets?.some(a => a.id === payload.assetId));
+        if (nodeForRename) {
+          const assetForRename = nodeForRename.assets?.find(a => a.id === payload.assetId);
+          if (assetForRename) {
+            setAssetToRename({ nodeId: nodeForRename.id, assetId: payload.assetId, currentName: assetForRename.name || '' });
+            setNewAssetName(assetForRename.name || '');
+            setIsRenameModalOpen(true);
           }
         }
         break;
@@ -374,6 +447,10 @@ const App: React.FC = () => {
         stateManager.actions.setCanvasOffset({ x: 0, y: 0 });
         stateManager.actions.setCanvasScale(1);
         break;
+      case 'delete-connection':
+        stateManager.actions.deleteConnection(payload.connId);
+        UI.Feedback.showToast('Connection deleted', 'info');
+        break;
       default:
         break;
     }
@@ -383,12 +460,8 @@ const App: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showLightbox) {
-          closeLightbox();
-        }
-        if (isContextMenuVisible) {
-          hideContextMenu();
-        }
+        if (showLightbox) closeLightbox();
+        if (isContextMenuVisible) hideContextMenu();
       }
       if (e.ctrlKey && e.key === "'") {
         stateManager.actions.toggleAgentPanelOpen();
@@ -396,21 +469,19 @@ const App: React.FC = () => {
     };
 
     const handleClickOutside = () => {
-      if (isContextMenuVisible) {
-        hideContextMenu();
-      }
+      if (isContextMenuVisible) hideContextMenu();
     };
 
     document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('click', handleClickOutside);
-    document.addEventListener('keydown', lightboxFocusTrap); // For lightbox focus trap
+    document.addEventListener('keydown', lightboxFocusTrap);
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('click', handleClickOutside);
       document.removeEventListener('keydown', lightboxFocusTrap);
     };
-  }, [showLightbox, showContextMenu, closeLightbox, hideContextMenu, lightboxFocusTrap]);
+  }, [showLightbox, closeLightbox, isContextMenuVisible, hideContextMenu, lightboxFocusTrap]);
 
   // Agent Panel Resizing logic
   const [isResizing, setIsResizing] = useState(false);
@@ -446,13 +517,11 @@ const App: React.FC = () => {
   useEffect(() => {
     document.addEventListener('mousemove', handleMouseMove);
     document.addEventListener('mouseup', handleMouseUp);
-
     return () => {
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
     };
   }, [handleMouseMove, handleMouseUp]);
-
 
   // Determine which main content to display based on currentWorkspaceContext
   const renderMainContent = () => {
@@ -461,14 +530,30 @@ const App: React.FC = () => {
         return (
           <div className="simple-welcome-container">
             <h1>Welcome to LETTERBLACK GenEdit</h1>
-            <p>Start creating by engaging with the Live Agent or managing your Gallery.</p>
+            <p>Start creating by managing your Gallery or exploring Generative Space.</p>
             <div className="welcome-actions">
-              <button id="go-to-live-agent-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Live Agent' })}>
-                <svg className="icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
-                <span>Try Live Agent</span>
+              <button 
+                id="go-to-auto-agents-btn" 
+                className="create-btn" 
+                onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Generative Space' })}
+              >
+                <svg className="icon" viewBox="0 0 24 24">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" x2="12" y1="19" y2="22"></line>
+                </svg>
+                <span>Auto Agents</span>
               </button>
-              <button id="go-to-gallery-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Gallery' })}>
-                <svg className="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+              <button 
+                id="go-to-gallery-btn" 
+                className="create-btn" 
+                onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Gallery' })}
+              >
+                <svg className="icon" viewBox="0 0 24 24">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                  <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                  <polyline points="21 15 16 10 5 21"></polyline>
+                </svg>
                 <span>View Gallery</span>
               </button>
             </div>
@@ -489,12 +574,14 @@ const App: React.FC = () => {
             </div>
           </div>
         );
-      case 'Generative Space': // Assuming NodeCanvas is the Generative Space
+      case 'Generative Space':
         return (
           <>
             <WorkspaceSettings />
-            <NodeCanvas showContextMenu={showContextMenu} workspaceSettings={uiState.workspaceSettings} />
-            <RightPanel />
+            <NodeCanvas 
+              showContextMenu={showContextMenu} 
+              workspaceSettings={uiState.workspaceSettings} 
+            />
             <div className="storyboard-timeline-wrapper">
               <Storyboard />
               {uiState.timelineOpen && (
@@ -509,14 +596,30 @@ const App: React.FC = () => {
         return (
           <div className="simple-welcome-container">
             <h1>Welcome to LETTERBLACK GenEdit</h1>
-            <p>Start creating by engaging with the Live Agent or managing your Gallery.</p>
+            <p>Start creating by managing your Gallery or exploring Generative Space.</p>
             <div className="welcome-actions">
-              <button id="go-to-live-agent-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Live Agent' })}>
-                <svg className="icon" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
-                <span>Try Live Agent</span>
+              <button 
+                id="go-to-auto-agents-btn" 
+                className="create-btn" 
+                onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Generative Space' })}
+              >
+                <svg className="icon" viewBox="0 0 24 24">
+                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" x2="12" y1="19" y2="22"></line>
+                </svg>
+                <span>Auto Agents</span>
               </button>
-              <button id="go-to-gallery-btn" className="create-btn" onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Gallery' })}>
-                <svg className="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+              <button 
+                id="go-to-gallery-btn" 
+                className="create-btn" 
+                onClick={() => stateManager.actions.triggerUIAction('openPanel', { panelName: 'Gallery' })}
+              >
+                <svg className="icon" viewBox="0 0 24 24">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+                  <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                  <polyline points="21 15 16 10 5 21"></polyline>
+                </svg>
                 <span>View Gallery</span>
               </button>
             </div>
@@ -525,6 +628,7 @@ const App: React.FC = () => {
     }
   };
 
+  // Modal Handlers
   const handleConfirmDelete = () => {
     if (nodeToDelete) {
       stateManager.actions.deleteNode(nodeToDelete);
@@ -534,246 +638,86 @@ const App: React.FC = () => {
   };
 
   const handleConfirmDeleteWithAssets = () => {
-    if (nodeToDeleteWithAssets) {
+    if (nodeToDeleteWithAssets?.nodeId) {
       stateManager.actions.deleteNode(nodeToDeleteWithAssets.nodeId);
-      setNodeToDeleteWithAssets(null);
     }
     setIsDeleteWithAssetsModalOpen(false);
   };
 
-  const runMockGenerations = async () => {
-    console.log('Running mock generations...');
-    try {
-      // Simulate image generation
-      const imageResult = await AICore.generateImage('A futuristic city', { style: 'cyberpunk' });
-      console.log('Mock Image Generation Result:', imageResult);
-
-      // Simulate video generation
-      const videoResult = await AICore.generateVideo({ prompt: 'A serene landscape', duration: 10 });
-      console.log('Mock Video Generation Result:', videoResult);
-      
-      UI.Feedback.showToast('Mock generations completed!', 'success');
-    } catch (error: any) {
-      console.error('Mock generations failed:', error);
-      UI.Feedback.showToast('Mock generations failed. Check console.', 'error');
-    }
-  };
-
-  const runAxeAudit = async () => {
-    console.log('Running accessibility audit...');
-    stateManager.actions.addAgentLog('Running accessibility audit...');
-    try {
-      const results = await axe.run(document.body);
-      if (results.violations.length > 0) {
-        console.warn('Accessibility Violations:', results.violations);
-        stateManager.actions.addAgentLog(`Accessibility audit found ${results.violations.length} violations.`);
-        results.violations.forEach((violation: axe.Result) => {
-          stateManager.actions.addError({
-            type: 'accessibility',
-            message: `A11y Violation: ${violation.help} (Impact: ${violation.impact})`,
-            context: { violation },
-          });
-        });
-        UI.Feedback.showToast(`Accessibility audit found ${results.violations.length} violations. Check System Logs.`, 'error');
-      } else {
-        console.log('No accessibility violations found.');
-        stateManager.actions.addAgentLog('No accessibility violations found.');
-        UI.Feedback.showToast('Accessibility audit passed with no violations!', 'success');
+  const handleConfirmRename = () => {
+    if (assetToRename && newAssetName.trim()) {
+      const node = uiState.nodes.find(n => n.id === assetToRename.nodeId);
+      if (node) {
+        const newAssets = node.assets?.map(a => 
+          a.id === assetToRename.assetId ? { ...a, name: newAssetName.trim() } : a
+        );
+        stateManager.actions.updateNode(node.id, { assets: newAssets });
+        UI.Feedback.showToast('Asset renamed successfully', 'success');
       }
-    } catch (error: any) {
-      console.error('Axe audit failed:', error);
-      stateManager.actions.addAgentLog(`Accessibility audit failed: ${error.message}`);
-      stateManager.actions.addError({
-        type: 'accessibility',
-        message: `A11y Audit Failed: ${error.message}`,
-        context: { error },
-      });
-      UI.Feedback.showToast('Accessibility audit failed. Check System Logs.', 'error');
     }
+    setIsRenameModalOpen(false);
+    setAssetToRename(null);
+    setNewAssetName('');
   };
+
+  // Dev testing functions
+  const runMockGenerations = useCallback(() => {
+    UI.Feedback.showToast('Mock generation started...', 'info');
+    stateManager.actions.addAgentLog('Running mock asset generation');
+    // Simulate generating assets
+    setTimeout(() => {
+      UI.Feedback.showToast('Mock generation complete!', 'success');
+      stateManager.actions.addAgentLog('Mock generation completed');
+    }, 2000);
+  }, []);
+
+  const runAxeAudit = useCallback(() => {
+    UI.Feedback.showToast('Running accessibility audit...', 'info');
+    axe.run((results: any) => {
+      const violations = results.violations.length;
+      const passes = results.passes.length;
+      stateManager.actions.addAgentLog(`Accessibility audit: ${passes} passes, ${violations} violations`);
+      const toastType = violations > 0 ? 'error' : 'success';
+      UI.Feedback.showToast(`A11y audit complete: ${violations} violations found`, toastType);
+      console.log('Axe audit results:', results);
+    });
+  }, []);
+
+  // Dev tools refs + focus management for accessibility
+  const devToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const devToolbarRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (showTestButtons) {
+      // Move focus into the toolbar so keyboard users can act on tools immediately
+      requestAnimationFrame(() => {
+        const firstBtn = devToolbarRef.current?.querySelector<HTMLButtonElement>('button');
+        firstBtn?.focus();
+      });
+    } else {
+      // Return focus to toggle button when toolbar closes
+      devToggleBtnRef.current?.focus();
+    }
+  }, [showTestButtons]);
 
   return (
     <div id="app-container">
       <Header isSaved={isSaved} />
-      <div className={`main-layout ${uiState.sidebarOpen ? '' : 'collapsed'} view-${uiState.currentWorkspaceContext.toLowerCase().replace(/\s+/g, '-')}`}>
+      
+      <div 
+        className={`main-layout ${!uiState.sidebarOpen ? 'collapsed' : ''} view-${uiState.currentWorkspaceContext.toLowerCase().replace(/\s+/g, '-')}`}
+      >
         <Sidebar />
-        <main id="main-content" role="main" aria-live="polite">
+        <main id="main-content">
           {renderMainContent()}
         </main>
 
-        {/* Developer Toolbar */}
-        <button 
-          onClick={() => setShowTestButtons(!showTestButtons)} 
-          style={{ 
-            position: 'fixed', 
-            bottom: showTestButtons ? '50px' : '10px',
-            left: '10px', 
-            zIndex: 10001,
-            padding: '8px 12px',
-            backgroundColor: '#6200ea',
-            color: 'white',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: 'pointer',
-            fontSize: '12px',
-            transition: 'bottom 0.3s ease'
-          }}
-        >
-          {showTestButtons ? '▼ Dev Tools' : '▲ Dev Tools'}
-        </button>
-        {showTestButtons && (
-          <div className="dev-toolbar">
-            <button onClick={runMockGenerations}>Mock Generate</button>
-            <button onClick={() => AICore.encryptKey('test-key').then(e => console.log('Encrypted:', e))}>Test Encrypt</button>
-            <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))}>Test Decrypt</button>
-            <button onClick={runAxeAudit}>A11y Audit</button>
-          </div>
-        )}
-
-        {uiState.agentPanelOpen && (
-          <div id="agent-resizer" onMouseDown={handleMouseDown}></div>
-        )}
-        {uiState.agentPanelOpen && (
-          <div id="live-agent-panel" style={{ width: uiState.agentPanelWidth }} aria-hidden={!uiState.agentPanelOpen}>
-            <Suspense fallback={<div>Loading Live Agent...</div>}>
-              <LiveAgent agentState={agentState} uiState={uiState} />
-            </Suspense>
-          </div>
-        )}
-      </div>
-
-      {/* Global UI elements that are not part of the main layout flow */}
-      {!uiState.agentPanelOpen && (
-        <div id="agent-floating-icon" onClick={stateManager.actions.toggleAgentPanelOpen}>
-          <svg viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
-        </div>
-      )}
-      <div id="agent-unread-indicator" className={uiState.unreadAgentMessagesCount > 0 && !uiState.agentPanelOpen ? '' : 'hidden'} role="status" aria-live="polite" tabIndex={0} onClick={() => stateManager.actions.toggleAgentPanelOpen()}>
-        <span className="icon">💬</span> <span className="count">{uiState.unreadAgentMessagesCount}</span> new message(s)
-      </div>
-
-      {/* Lightbox Overlay */}
-      {showLightbox && lightboxContent && (
-        <div id="lightbox-overlay" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" onClick={closeLightbox}>
-          <h2 id="lightbox-title" className="visually-hidden">Asset Preview</h2>
-          <button id="lightbox-prev" className="lightbox-nav" aria-label="Previous asset">
-            <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg>
-          </button>
-          <div id="lightbox-content" onClick={(e) => e.stopPropagation()}> {/* Prevent closing when clicking content */}
-            {lightboxContent.type === 'image' && <img id="lightbox-image" src={lightboxContent.src} alt="Asset preview" />}
-            {lightboxContent.type === 'video' && <video id="lightbox-video" src={lightboxContent.src} controls autoPlay />}
-            {lightboxContent.type === 'audio' && <audio id="lightbox-audio" src={lightboxContent.src} controls autoPlay />}
-          </div>
-          <button id="lightbox-next" className="lightbox-nav" aria-label="Next asset">
-            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"></path></svg>
-          </button>
-          <button id="lightbox-close" aria-label="Close preview" onClick={closeLightbox}>&times;</button>
-          {lightboxContent && (
-            <button id="lightbox-send-to-timeline" onClick={() => {
-              eventBus.emit('addClip', { assetId: lightboxContent.src, type: 'video', start: 0, duration: 4 });
-              closeLightbox();
-            }}>Send to Timeline</button>
-          )}
-        </div>
-      )}
-
-      {/* Custom Context Menu */}
-      {isContextMenuVisible && <div id="context-menu-backdrop" onClick={hideContextMenu}></div>}
-      {isContextMenuVisible && (
-        <div
-          ref={contextMenuRef}
-          id="custom-context-menu"
-          role="menu"
-          tabIndex={-1}
-          style={{ 
-            top: contextMenuPosition.y, 
-            left: contextMenuPosition.x,
-            backdropFilter: 'blur(2px)',
-            borderRadius: '6px'
-          }}
-          onContextMenu={(e) => e.preventDefault()} // Prevent browser context menu
-        >
-          {contextMenuItems.map((item, index) => (
-            <button
-              key={index}
-              role="menuitem"
-              className="context-menu-item"
-              onClick={() => handleContextMenuItemClick(item.action, item.payload)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      <Modal
-        isOpen={isDeleteModalOpen}
-        onClose={() => setIsDeleteModalOpen(false)}
-        title="Confirm Deletion"
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => setIsDeleteModalOpen(false)}>Cancel</button>
-            <button className="btn-primary" onClick={handleConfirmDelete}>Delete</button>
-          </>
-        }
-      >
-        <p>Are you sure you want to delete this node? This action cannot be undone.</p>
-      </Modal>
-
-      {/* Delete Node with Assets Confirmation Modal */}
-      <Modal
-        isOpen={isDeleteWithAssetsModalOpen}
-        onClose={() => setIsDeleteWithAssetsModalOpen(false)}
-        title="Confirm Deletion"
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => setIsDeleteWithAssetsModalOpen(false)}>Cancel</button>
-            <button className="btn-primary" onClick={handleConfirmDeleteWithAssets}>Delete Anyway</button>
-          </>
-        }
-      >
-        <p>{nodeToDeleteWithAssets?.message || 'Are you sure you want to delete this node and its linked assets? This action cannot be undone.'}</p>
-      </Modal>
-
-      {/* System Logs Modal */}
-      <SystemLogsModal
-        isOpen={isSystemLogsModalOpen}
-        onClose={() => setIsSystemLogsModalOpen(false)}
-        errors={uiState.errors}
-      />
-
-      {/* UI Agent Status Indicator */}
-      {process.env.NODE_ENV === 'development' && (
-        <div id="ui-agent-status" className={fps > 55 ? 'ok' : 'watch'} style={{
-          position: 'fixed',
-          top: '10px',
-          right: '120px',
-          background: 'rgba(32,32,32,0.8)',
-          padding: '6px 10px',
-          borderRadius: '6px',
-          fontSize: '11px',
-          color: '#fff',
-          zIndex: 10000,
-          borderLeft: fps > 55 ? '3px solid lime' : '3px solid orange'
-        }}>
-          <div>UI Agent Active</div>
-          <div>Mode: {process.env.NODE_ENV}</div>
-        </div>
-      )}
-
-      {/* Export Modal */}
-      <Suspense fallback={<div />}>
-        <ExportModal 
-          isOpen={isExportModalOpen} 
-          onClose={() => setIsExportModalOpen(false)} 
-        />
-      </Suspense>
-
-      {/* Performance Metrics Overlay (Collapsible Corner Widget) */}
-      {process.env.NODE_ENV === 'development' && (
-        <div 
-          className="perf-monitor"
+        {/* Dev Tools Toggle Button */}
+        <button
+          ref={devToggleBtnRef}
+          className="dev-tools-toggle"
+          onClick={() => setShowTestButtons(prev => !prev)}
+          aria-controls="dev-toolbar"
           style={{
             position: 'fixed',
             bottom: '10px',
@@ -782,25 +726,428 @@ const App: React.FC = () => {
             color: 'white',
             padding: '6px 10px',
             borderRadius: '6px',
-            fontSize: '11px',
-            zIndex: 10000,
-            opacity: 0.3,
-            transition: 'opacity 0.3s ease',
+            fontSize: '12px',
+            transition: 'bottom 0.3s ease'
+          }}
+        >
+          {showTestButtons ? '▼ Dev Tools' : '▲ Dev Tools'}
+        </button>
+
+        {/* Dev Toolbar */}
+        {showTestButtons && (
+          <div 
+            ref={devToolbarRef}
+            className="dev-toolbar"
+            style={{ fontSize: '12px', cursor: 'pointer' }}
+          >
+            <button onClick={runMockGenerations}>Mock Generate</button>
+            <button onClick={() => AICore.encryptKey('test-key').then(e => console.log('Encrypted:', e))}>
+              Test Encrypt
+            </button>
+            <button onClick={() => AICore.decryptKey(btoa('test-key')).then(d => console.log('Decrypted:', d))}>
+              Test Decrypt
+            </button>
+            <button onClick={runAxeAudit}>A11y Audit</button>
+          </div>
+        )}
+
+        {/* Agent Panel Resizer and LiveAgent */}
+        {uiState.agentPanelOpen && (
+          <div 
+            id="agent-resizer" 
+            onMouseDown={handleMouseDown}
+            style={{ cursor: 'col-resize' }} // Add resize cursor
+          />
+        )}
+        {uiState.agentPanelOpen && (
+          <div 
+            id="live-agent-panel" 
+            style={{ width: `${uiState.agentPanelWidth}px` }} 
+            aria-hidden={!uiState.agentPanelOpen}
+          >
+            <Suspense fallback={<div>Loading Live Agent...</div>}>
+              <LiveAgent agentState={agentState} uiState={uiState} />
+            </Suspense>
+          </div>
+        )}
+
+        {/* Agent Floating Icon */}
+        {!uiState.agentPanelOpen && (
+          <div 
+            id="agent-floating-icon" 
+            onClick={() => stateManager.actions.toggleAgentPanelOpen()}
+            style={{
+              position: 'fixed',
+              bottom: '20px',
+              right: '20px',
+              backgroundColor: '#007bff',
+              color: 'white',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              cursor: 'pointer'
+            }}
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" x2="12" y1="19" y2="22"></line>
+            </svg>
+          </div>
+        )}
+
+        {/* Agent Unread Indicator */}
+        <div
+          id="agent-unread-indicator"
+          className={uiState.unreadAgentMessagesCount > 0 && !uiState.agentPanelOpen ? 'unread' : 'hidden'}
+          role="status"
+          aria-live="polite"
+          tabIndex={0}
+          onClick={() => stateManager.actions.toggleAgentPanelOpen()}
+          style={{
+            position: 'fixed',
+            bottom: '20px',
+            right: '20px',
+            backgroundColor: '#dc3545',
+            color: 'white',
+            padding: '4px 8px',
+            borderRadius: '4px',
             cursor: 'pointer'
           }}
-          onMouseEnter={(e) => e.currentTarget.style.opacity = '1'}
-          onMouseLeave={(e) => e.currentTarget.style.opacity = '0.3'}
-          title="Performance Monitor"
         >
-          <div style={{ color: fps >= 45 ? 'limegreen' : fps >= 30 ? 'orange' : 'red' }}>
-            ⏱ FPS: {fps}
-          </div>
-          <div>💾 Mem: {memoryUsage} MB</div>
+          <span className="icon">💬</span>
+          <span className="count">{uiState.unreadAgentMessagesCount}</span> new message(s)
         </div>
-      )}
 
-      {/* Toast Container - remains in index.html for now */}
-      {/* <div id="toast-container"></div> */}
+        {/* Lightbox Overlay */}
+        {showLightbox && lightboxContent && (
+          <div 
+            id="lightbox-overlay" 
+            role="dialog" 
+            aria-modal="true" 
+            aria-labelledby="lightbox-title"
+            onClick={closeLightbox}
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: 'rgba(0,0,0,0.8)',
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center'
+            }}
+          >
+            <h2 id="lightbox-title" className="visually-hidden">Asset Preview</h2>
+            
+            <div 
+              id="lightbox-content" 
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                margin: 'auto',
+                maxWidth: '90%',
+                maxHeight: '90%'
+              }}
+            >
+              {lightboxContent.type === 'image' && (
+                <img 
+                  id="lightbox-image" 
+                  src={lightboxContent.src} 
+                  alt="Asset preview" 
+                  style={{ maxWidth: '100%', maxHeight: '100%' }}
+                />
+              )}
+              {lightboxContent.type === 'video' && (
+                <video 
+                  id="lightbox-video" 
+                  src={lightboxContent.src} 
+                  controls 
+                  autoPlay 
+                  style={{ maxWidth: '100%', maxHeight: '100%' }}
+                />
+              )}
+              {lightboxContent.type === 'audio' && (
+                <audio 
+                  id="lightbox-audio" 
+                  src={lightboxContent.src} 
+                  controls 
+                  autoPlay 
+                />
+              )}
+            </div>
+
+            <button 
+              id="lightbox-close" 
+              aria-label="Close preview" 
+              onClick={closeLightbox}
+              style={{
+                position: 'absolute',
+                top: '20px',
+                right: '20px',
+                fontSize: '24px',
+                background: 'none',
+                border: 'none',
+                cursor: 'pointer'
+              }}
+            >
+              ×
+            </button>
+
+            {lightboxContent && (
+              <button 
+                id="lightbox-send-to-timeline" 
+                onClick={() => {
+                  eventBus.emit('addClip', { 
+                    clipData: {
+                      assetId: lightboxContent.src, 
+                      type: lightboxContent.type, 
+                      start: 0, 
+                      duration: 4
+                    },
+                    assetId: lightboxContent.src, 
+                    type: lightboxContent.type, 
+                    start: 0, 
+                    duration: 4 
+                  });
+                  closeLightbox();
+                }}
+                style={{
+                  position: 'absolute',
+                  bottom: '20px',
+                  right: '20px',
+                  padding: '6px 12px',
+                  backgroundColor: '#007bff',
+                  color: 'white',
+                  borderRadius: '4px',
+                  cursor: 'pointer'
+                }}
+              >
+                Send to Timeline
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Custom Context Menu */}
+        {isContextMenuVisible && (
+          <div 
+            id="context-menu-backdrop" 
+            onClick={hideContextMenu}
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: 'rgba(0,0,0,0.5)'
+            }}
+          />
+        )}
+        {isContextMenuVisible && (
+          <div
+            ref={contextMenuRef}
+            id="custom-context-menu"
+            role="menu"
+            tabIndex={-1}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {contextMenuItems.map((item, index) => (
+              <button
+                key={index}
+                role="menuitem"
+                className="context-menu-item"
+                onClick={() => handleContextMenuItemClick(item.action, item.payload)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Delete Confirmation Modal */}
+        <Modal
+          isOpen={isDeleteModalOpen}
+          onClose={() => setIsDeleteModalOpen(false)}
+          title="Confirm Deletion"
+          footer={
+            <>
+              <button 
+                className="btn-secondary" 
+                onClick={() => setIsDeleteModalOpen(false)}
+              >
+                Cancel
+              </button>
+              <button 
+                className="btn-primary" 
+                onClick={handleConfirmDelete}
+              >
+                Delete
+              </button>
+            </>
+          }
+        >
+          <p>Are you sure you want to delete this node? This action cannot be undone.</p>
+        </Modal>
+
+        {/* Delete With Assets Confirmation Modal */}
+        <Modal
+          isOpen={isDeleteWithAssetsModalOpen}
+          onClose={() => setIsDeleteWithAssetsModalOpen(false)}
+          title="Confirm Deletion"
+          footer={
+            <>
+              <button 
+                className="btn-secondary" 
+                onClick={() => setIsDeleteWithAssetsModalOpen(false)}
+              >
+                Cancel
+              </button>
+              <button 
+                className="btn-primary" 
+                onClick={handleConfirmDeleteWithAssets}
+              >
+                Delete Anyway
+              </button>
+            </>
+          }
+        >
+          <p>{nodeToDeleteWithAssets?.message || 'Are you sure you want to delete this node and its linked assets? This action cannot be undone.'}</p>
+        </Modal>
+
+        {/* Rename Asset Modal */}
+        <Modal
+          isOpen={isRenameModalOpen}
+          onClose={() => {
+            setIsRenameModalOpen(false);
+            setAssetToRename(null);
+            setNewAssetName('');
+          }}
+          title="Rename Asset"
+          footer={
+            <>
+              <button 
+                className="btn-secondary" 
+                onClick={() => {
+                  setIsRenameModalOpen(false);
+                  setAssetToRename(null);
+                  setNewAssetName('');
+                }}
+              >
+                Cancel
+              </button>
+              <button 
+                className="btn-primary" 
+                onClick={handleConfirmRename} 
+                disabled={!newAssetName.trim()}
+              >
+                Rename
+              </button>
+            </>
+          }
+        >
+          <div style={{ padding: '1rem 0' }}>
+            <label 
+              htmlFor="asset-name-input" 
+              style={{ display: 'block', marginBottom: '0.5rem', fontWeight: 500 }}
+            >
+              New Asset Name:
+            </label>
+            <input
+              id="asset-name-input"
+              type="text"
+              value={newAssetName}
+              onChange={(e) => setNewAssetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newAssetName.trim()) {
+                  handleConfirmRename();
+                }
+              }}
+              autoFocus
+              style={{
+                width: '100%',
+                padding: '0.5rem',
+                fontSize: '14px',
+                border: '1px solid #ccc',
+                borderRadius: '4px'
+              }}
+              aria-label="Enter new asset name"
+            />
+          </div>
+        </Modal>
+
+        {/* System Logs Modal */}
+        <SystemLogsModal
+          isOpen={isSystemLogsModalOpen}
+          onClose={() => setIsSystemLogsModalOpen(false)}
+          errors={uiState.errors}
+        />
+
+        {/* Export Modal */}
+        <Suspense fallback={<div>Loading Export Modal...</div>}>
+          <ExportModal
+            isOpen={isExportModalOpen}
+            onClose={() => setIsExportModalOpen(false)}
+          />
+        </Suspense>
+
+        {/* Performance Metrics Overlay */}
+        {process.env.NODE_ENV === 'development' && (
+          <div 
+            className="perf-monitor" 
+            style={{
+              position: 'fixed',
+              bottom: '10px',
+              right: '10px',
+              backgroundColor: 'rgba(0,0,0,0.8)',
+              color: 'white',
+              padding: '6px 10px',
+              borderRadius: '6px',
+              fontSize: '11px',
+              zIndex: 10000,
+              opacity: 0.3,
+              transition: 'opacity 0.3s ease',
+              cursor: 'pointer'
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.opacity = '1')}
+            onMouseLeave={(e) => (e.currentTarget.style.opacity = '0.3')}
+            role="status"
+            aria-live="polite"
+            aria-label="Performance metrics monitor"
+          >
+            <div style={{ color: fps >= 45 ? 'limegreen' : fps >= 30 ? 'orange' : 'red' }}>
+              ⏱ FPS: {fps}
+            </div>
+            <div>💾 Mem: {memoryUsage} MB</div>
+          </div>
+        )}
+
+        {/* UI Agent Status Indicator */}
+        {process.env.NODE_ENV === 'development' && (
+          <div 
+            id="ui-agent-status" 
+            className={fps > 55 ? 'ok' : 'watch'}
+            style={{
+              position: 'fixed',
+              top: '10px',
+              right: '120px',
+              background: 'rgba(32,32,32,0.8)',
+              padding: '6px 10px',
+              borderRadius: '6px',
+              fontSize: '11px',
+              color: '#fff',
+              zIndex: 10000,
+              borderLeft: fps > 55 ? '3px solid lime' : '3px solid orange',
+              cursor: 'pointer'
+            }}
+            role="status"
+            aria-live="polite"
+            aria-label="UI Agent status"
+          >
+            <div>UI Agent Active</div>
+            <div>Mode: {process.env.NODE_ENV}</div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

@@ -20,8 +20,8 @@ const Storyboard: React.FC = () => {
           key={clip.id}
           src={clip.assetId} // Assuming assetId is the URL to the thumbnail
           alt={`Clip ${clip.id}`}
-          className={`storyboard-thumb ${uiState.selectedClip === clip.id ? 'active' : ''}`}
-          onClick={() => stateManager.actions.setSelectedClip(clip.id)}
+          className={`storyboard-thumb ${uiState.selectedClipId === clip.id ? 'active' : ''}`}
+          onClick={() => stateManager.actions.selectClip(clip.id)}
         />
       ))}
     </div>

@@ -94,7 +94,8 @@ describe('stateManager', () => {
 
   it('should update agent state and emit changes', () => {
     stateManager.actions.addAgentMessage('agent', 'Hello from agent');
-    expect(mockCallback).toHaveBeenCalledTimes(1); // Called once for setAgentState
+    // Called twice: setAgentState -> and setUIState for unread counter when agent is not visible
+    expect(mockCallback).toHaveBeenCalledTimes(2);
     expect(stateManager.getAgentState().chatHistory).toHaveLength(1);
     expect(stateManager.getAgentState().chatHistory[0].message).toBe('Hello from agent');
   });

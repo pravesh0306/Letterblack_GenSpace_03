@@ -1,28 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { stateManager, UIState } from '../../core/stateManager';
-import ApiManager from './ApiManager'; // Import the new ApiManager component
 
 const WorkspaceSettings: React.FC = () => {
   const [uiState, setUiState] = useState<UIState>(stateManager.getUIState());
 
+  // Memoize handlers to prevent unnecessary re-renders
+  const handleResolutionChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
+    stateManager.actions.setWorkspaceSettings({ ...uiState.workspaceSettings, resolution: e.target.value });
+  }, [uiState.workspaceSettings]);
+
+  const handleFpsChange = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
+    stateManager.actions.setWorkspaceSettings({ ...uiState.workspaceSettings, fps: parseInt(e.target.value, 10) });
+  }, [uiState.workspaceSettings]);
+
+  const handleDurationChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    stateManager.actions.setWorkspaceSettings({ ...uiState.workspaceSettings, duration: e.target.value });
+  }, [uiState.workspaceSettings]);
+
   useEffect(() => {
-    const unsubscribe = stateManager.subscribe((newUiState) => {
+    const unsubscribe = stateManager.subscribe((newUiState: UIState) => {
       setUiState(newUiState);
     });
     return () => unsubscribe();
   }, []);
-
-  const handleResolutionChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    stateManager.actions.setWorkspaceSettings({ ...uiState.workspaceSettings, resolution: e.target.value });
-  };
-
-  const handleFpsChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    stateManager.actions.setWorkspaceSettings({ ...uiState.workspaceSettings, fps: parseInt(e.target.value) });
-  };
-
-  const handleDurationChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    stateManager.actions.setWorkspaceSettings({ ...uiState.workspaceSettings, duration: e.target.value });
-  };
 
   return (
     <div id="workspace-settings">
@@ -37,7 +37,7 @@ const WorkspaceSettings: React.FC = () => {
 
       <div className="setting-group">
         <label htmlFor="fps">FPS:</label>
-        <select id="fps" value={uiState.workspaceSettings.fps} onChange={handleFpsChange}>
+        <select id="fps" value={String(uiState.workspaceSettings.fps)} onChange={handleFpsChange}>
           <option value="24">24</option>
           <option value="30">30</option>
           <option value="60">60</option>
@@ -55,8 +55,15 @@ const WorkspaceSettings: React.FC = () => {
         />
       </div>
 
-      {/* Integrate the new ApiManager component */}
-      <ApiManager />
+      <div className="setting-group">
+        <button
+          className="toggle-timeline-btn"
+          onClick={() => stateManager.actions.toggleTimelineOpen()}
+          title={uiState.timelineOpen ? 'Hide Timeline' : 'Show Timeline'}
+        >
+          {uiState.timelineOpen ? '▼ Hide Timeline' : '▲ Show Timeline'}
+        </button>
+      </div>
     </div>
   );
 };

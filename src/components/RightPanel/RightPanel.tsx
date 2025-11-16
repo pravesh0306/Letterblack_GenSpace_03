@@ -58,8 +58,8 @@ const RightPanel: React.FC = () => {
             />
           </div>
         );
-      case 'Output':
-        return <p>Output nodes have no configurable properties.</p>;
+      case 'Generative':
+        return <p>Generative nodes display AI-generated content. Configure input nodes to generate assets.</p>;
       default:
         return <p>Unknown node type.</p>;
     }
@@ -158,7 +158,14 @@ const RightPanel: React.FC = () => {
                         speed: 1,
                       });
                     } else {
-                      stateManager.UI.Feedback.showToast('No video track available to add clip.', 'error');
+                      // Avoid referencing nonexistent stateManager.UI; use actions.showToast if implemented, else fallback to console/alert
+                      const actionShowToast = (stateManager.actions as any)?.showToast;
+                      if (typeof actionShowToast === 'function') {
+                        actionShowToast('No video track available to add clip.', 'error');
+                      } else {
+                        console.error('No video track available to add clip.');
+                        alert('No video track available to add clip.');
+                      }
                     }
                   }}>Add to Timeline</button>
                 </div>

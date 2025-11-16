@@ -33,6 +33,7 @@
 
 ### **Node System**
 - ✅ Multiple node types: Prompt, NanoBanana, Veo, Veo Multi-Image, Veo Extend, TTS, Output, Dummy, Empty
+ - ✅ Multiple node types: Prompt, NanoBanana, Veo, Veo Multi-Image, Veo Extend, TTS, Generative, Dummy, Empty
 - ✅ Node canvas with drag-and-drop
 - ✅ Node connections (input/output ports)
 - ✅ Node properties panel (General, Parameters, Output tabs)

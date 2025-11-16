@@ -128,7 +128,7 @@ describe('Node Engine Logic', () => {
 
   it('should add a connection between nodes', () => {
     const node1: Node = { id: 'n1', type: 'Prompt', x: 0, y: 0, properties: { promptText: 'p' } };
-    const node2: Node = { id: 'n2', type: 'Output', x: 0, y: 0, properties: {} };
+    const node2: Node = { id: 'n2', type: 'Generative', x: 0, y: 0, properties: {} };
     stateManager.actions.addNode(node1);
     stateManager.actions.addNode(node2);
 
@@ -140,9 +140,9 @@ describe('Node Engine Logic', () => {
     expect(stateManager.getUIState().connections[0]).toEqual(connection);
   });
 
-  it('should generate an asset from a prompt node and propagate to output node', async () => {
+  it('should generate an asset from a prompt node and propagate to generative node', async () => {
     const promptNode: Node = { id: 'p1', type: 'Prompt', x: 0, y: 0, properties: { promptText: 'a test prompt' } };
-    const outputNode: Node = { id: 'o1', type: 'Output', x: 0, y: 0, properties: {} };
+    const outputNode: Node = { id: 'o1', type: 'Generative', x: 0, y: 0, properties: {} };
     stateManager.actions.addNode(promptNode);
     stateManager.actions.addNode(outputNode);
 
@@ -168,7 +168,7 @@ describe('Node Engine Logic', () => {
     expect(updatedOutputNode?.properties).toHaveProperty('thumbnail', '/mock/generated-image.png');
 
     expect(stateManager.getAgentState().logs).toContainEqual(expect.stringContaining('Asset mock-asset-123 generated successfully for node p1.'));
-    expect(stateManager.getAgentState().logs).toContainEqual(expect.stringContaining('Asset mock-asset-123 propagated to Output node o1.'));
+    expect(stateManager.getAgentState().logs).toContainEqual(expect.stringContaining('Asset mock-asset-123 propagated to Generative node o1.'));
   });
 
   it('should handle generation errors gracefully', async () => {
