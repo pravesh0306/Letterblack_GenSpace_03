@@ -100,7 +100,8 @@ export const AICore = {
       combined.set(new Uint8Array(encryptedData), iv.length);
       
       // Convert to base64 for storage
-      return btoa(String.fromCharCode(...combined));
+      const byteArray = Array.from(combined);
+      return btoa(String.fromCharCode(...byteArray));
     } catch (error) {
       console.error('Encryption failed:', error);
       throw new Error('Failed to encrypt key. Web Crypto API error.');

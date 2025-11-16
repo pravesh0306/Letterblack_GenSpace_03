@@ -15,7 +15,7 @@ test('should allow adding a node, interacting with timeline, and exporting', asy
 
   // Verify a node is added (this might require inspecting the canvas or state)
   // For now, we'll check for a success message in the Live Agent chat.
-  await expect(page.locator('.agent-message-bubble:has-text("Okay, I\\'ve added a new Prompt node.")')).toBeVisible();
+  await expect(page.locator('.agent-message-bubble:has-text("Okay, I\'ve added a new Prompt node.")')).toBeVisible();
 
   // 2. Interact with the timeline (this is complex for a basic test, so we'll simulate opening it)
   // Assuming there's a way to open the timeline, e.g., a button in the header or sidebar.

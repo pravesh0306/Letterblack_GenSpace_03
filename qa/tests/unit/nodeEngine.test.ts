@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { stateManager, UIState, AgentState, Node, Connection, GalleryAsset } from '../../../src/core/stateManager';
 import { eventBus } from '../../../src/core/eventBus';
 import { AICore } from '../../../src/core/apiHandler';
@@ -38,7 +39,7 @@ const localStorageMock = (() => {
 Object.defineProperty(window, 'localStorage', { value: localStorageMock });
 
 describe('Node Engine Logic', () => {
-  let mockCallback: vi.Mock;
+  let mockCallback: Mock;
 
   beforeEach(() => {
     localStorageMock.clear();
@@ -171,7 +172,7 @@ describe('Node Engine Logic', () => {
   });
 
   it('should handle generation errors gracefully', async () => {
-    (AICore.generateImage as vi.Mock).mockRejectedValueOnce(new Error('API Error'));
+    (AICore.generateImage as Mock).mockRejectedValueOnce(new Error('API Error'));
 
     const promptNode: Node = { id: 'p1', type: 'Prompt', x: 0, y: 0, properties: { promptText: 'error prompt' } };
     stateManager.actions.addNode(promptNode);

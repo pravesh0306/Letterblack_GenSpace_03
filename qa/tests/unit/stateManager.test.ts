@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { Mock } from 'vitest';
 import { stateManager, UIState, AgentState } from '../../../src/core/stateManager';
-import { eventBus } from '../../../src/core/eventBus';
+import type { ErrorEvent as CustomErrorEvent } from '../../../src/core/eventBus';
 
 // Mock localStorage
 const localStorageMock = (() => {
@@ -22,7 +23,7 @@ const localStorageMock = (() => {
 Object.defineProperty(window, 'localStorage', { value: localStorageMock });
 
 describe('stateManager', () => {
-  let mockCallback: vi.Mock;
+  let mockCallback: Mock;
 
   beforeEach(() => {
     localStorageMock.clear();
@@ -112,7 +113,7 @@ describe('stateManager', () => {
   });
 
   it('should add an error to the UI state', () => {
-    const error = { type: 'critical', message: 'Test error', context: {} };
+    const error: CustomErrorEvent = { type: 'critical', message: 'Test error', context: {} };
     stateManager.actions.addError(error);
     expect(stateManager.getUIState().errors).toHaveLength(1);
     expect(stateManager.getUIState().errors[0]).toEqual(error);

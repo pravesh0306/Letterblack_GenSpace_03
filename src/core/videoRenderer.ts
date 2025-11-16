@@ -3,7 +3,7 @@
  * Implements canvas-based frame-by-frame rendering with MediaRecorder API
  */
 
-import { stateManager, TimelineClip, TimelineTrack, GalleryAsset } from './stateManager';
+import { stateManager, Clip, Track, GalleryAsset } from './stateManager';
 import { eventBus } from './eventBus';
 import type { ExportSettings } from '../components/ExportModal/ExportModal';
 
@@ -139,13 +139,13 @@ export class VideoRenderer {
   /**
    * Setup audio mixing with Web Audio API
    */
-  private async setupAudioMixing(tracks: TimelineTrack[], duration: number): Promise<void> {
+  private async setupAudioMixing(tracks: Track[], duration: number): Promise<void> {
     // Initialize audio context
     this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
     this.audioDestination = this.audioContext.createMediaStreamDestination();
 
     // Find all audio clips
-    const audioClips: TimelineClip[] = [];
+    const audioClips: Clip[] = [];
     const uiState = stateManager.getUIState();
     for (const track of tracks) {
       for (const clip of track.clips) {
@@ -188,7 +188,7 @@ export class VideoRenderer {
   /**
    * Start audio playback synchronized with video rendering
    */
-  private startAudioPlayback(tracks: TimelineTrack[]): void {
+  private startAudioPlayback(tracks: Track[]): void {
     if (!this.audioContext) return;
 
     const currentTime = this.audioContext.currentTime;
@@ -269,7 +269,7 @@ export class VideoRenderer {
   /**
    * Calculate total timeline duration in seconds
    */
-  private calculateTimelineDuration(tracks: TimelineTrack[]): number {
+  private calculateTimelineDuration(tracks: Track[]): number {
     let maxDuration = 0;
 
     for (const track of tracks) {
@@ -289,7 +289,7 @@ export class VideoRenderer {
    * Render all frames for the timeline
    */
   private async renderFrames(
-    tracks: TimelineTrack[],
+    tracks: Track[],
     fps: number,
     totalFrames: number
   ): Promise<void> {
@@ -344,7 +344,7 @@ export class VideoRenderer {
    * Render a single clip onto the canvas
    */
   private async renderClip(
-    clip: TimelineClip,
+    clip: Clip,
     relativeTime: number,
     gallery: GalleryAsset[]
   ): Promise<void> {
@@ -419,7 +419,7 @@ export class VideoRenderer {
   /**
    * Render audio placeholder (waveform or icon)
    */
-  private renderAudioPlaceholder(clip: TimelineClip): void {
+  private renderAudioPlaceholder(clip: Clip): void {
     this.ctx.fillStyle = '#1f1f1f';
     this.ctx.fillRect(0, this.canvas.height - 100, this.canvas.width, 100);
 

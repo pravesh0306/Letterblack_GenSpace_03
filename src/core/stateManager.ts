@@ -65,6 +65,7 @@ export interface GalleryAsset {
     nodeId: string; // Still exists for potentially old assets, but won't be generated
     nodeType: string; // Still exists for potentially old assets, but won't be generated
     thumbnail: string; // This will be the blob URL for display
+    type?: 'image' | 'video' | 'audio';
     meta?: Record<string, string>;
     sourceVideo?: any; // To store the video object from the Veo API response (for old assets)
     originalMimeType?: string; // Store original mime type for downloads
@@ -350,6 +351,7 @@ const getDefaultUIState = (): UIState => ({
     selectedClipId: null,
     selectedAssetId: null,
     timelineOpen: true, // Default to open
+    draggingClip: null, // Initialize dragging clip state
     errors: [], // Initialize errors array
     assets: [], // Initialize global assets array
     apiKeys: { // Initialize API keys
@@ -667,7 +669,7 @@ export const stateManager = {
                 nodes: uiState.nodes,
                 timeline: uiState.timelineTracks,
                 workspaceSettings: uiState.workspaceSettings,
-                gallery: uiState.gallery,
+                assets: uiState.assets,
             };
             const stateString = JSON.stringify(projectState, null, 2);
             const blob = new Blob([stateString], { type: 'application/json' });
@@ -738,7 +740,8 @@ export const stateManager = {
                         "A robot painting a masterpiece.",
                     ];
                     const randomSamplePrompt = samplePrompts[Math.floor(Math.random() * samplePrompts.length)];
-                    const selectedNode = uiState.nodes.find(node => node.id === uiState.selectedNodeIds[0]);
+                    const currentUIState = stateManager.getUIState();
+                    const selectedNode = currentUIState.nodes.find(node => node.id === currentUIState.selectedNodeIds[0]);
                     if (selectedNode && selectedNode.type === 'Prompt') {
                         stateManager.actions.updateNode(selectedNode.id, { properties: { promptText: randomSamplePrompt } });
                         UI.Feedback.showToast('Sample prompt generated!', 'success');
@@ -760,7 +763,8 @@ export const stateManager = {
                 case 'sendMessage': // Action to simulate sending a message from agent's suggested prompt
                     if (payload?.message) {
                         stateManager.actions.addAgentMessage('user', payload.message);
-                        stateManager.actions.addAgentLog(`User accepted prompt: "${payload.message.substring(0, 30)}${message.length > 30 ? '...' : ''}"`);
+                        const preview = payload.message.substring(0, 30);
+                        stateManager.actions.addAgentLog(`User accepted prompt: "${preview}${payload.message.length > 30 ? '...' : ''}"`);
                     }
                     break;
                 default:
@@ -814,11 +818,17 @@ export const stateManager = {
             }));
             eventBus.emit('workspaceSettingsChanged', newSettings); // Emit event
         },
-        setTimelineDuration: (duration: number) => {
-            stateManager.setUIState({ duration: duration });
+        setTimelineDuration: (duration: string) => {
+            stateManager.setUIState(prevState => ({
+                workspaceSettings: {
+                    ...prevState.workspaceSettings,
+                    duration,
+                }
+            }));
         },
         addNode: async (node: Node) => {
-            if (uiState.nodes.some(n => n.id === node.id)) {
+            const currentState = stateManager.getUIState();
+            if (currentState.nodes.some(n => n.id === node.id)) {
                 eventBus.emit('error', {
                     type: 'system',
                     message: `Duplicate node ID detected: ${node.id}`,
@@ -847,7 +857,8 @@ export const stateManager = {
             }));
         },
         deleteNode: (nodeId: string) => {
-            const nodeToDelete = uiState.nodes.find(node => node.id === nodeId);
+            const currentState = stateManager.getUIState();
+            const nodeToDelete = currentState.nodes.find(node => node.id === nodeId);
             if (!nodeToDelete) return;
 
             const hasLinkedAssets = nodeToDelete.assets && nodeToDelete.assets.length > 0;
@@ -951,7 +962,8 @@ export const stateManager = {
             }));
         },
         selectClip: (clipId: string | null) => {
-            const clip = uiState.timelineTracks.flatMap(t => t.clips).find(c => c.id === clipId);
+            const currentState = stateManager.getUIState();
+            const clip = currentState.timelineTracks.flatMap(t => t.clips).find(c => c.id === clipId);
             stateManager.setUIState({ selectedClipId: clipId, selectedAssetId: clip ? clip.assetId : null });
         },
         cutClip: async (clipId: string, trackId: string, position: number) => {

@@ -1,7 +1,7 @@
 // src/core/validator.ts
 // Provides functions for validating the application's state and data structures.
 
-import { UIState, Node, TimelineTrack, GalleryAsset, WorkspaceSettings } from './stateManager';
+import { Node, Track, GalleryAsset, WorkspaceSettings } from './stateManager';
 
 /**
  * Validates the entire project state against a set of rules.
@@ -50,7 +50,7 @@ export const validateNode = (node: Node, allNodeIds: Set<string>): string[] => {
  * @param allAssetIds A set of all existing asset IDs to check for references.
  * @returns An array of error messages. An empty array means the timeline is valid.
  */
-export const validateTimeline = (timeline: TimelineTrack[], allAssetIds: Set<string>): string[] => {
+export const validateTimeline = (timeline: Track[], allAssetIds: Set<string>): string[] => {
   const errors: string[] = [];
   if (!Array.isArray(timeline)) {
     errors.push('Timeline data is not an array.');
@@ -66,7 +66,7 @@ export const validateTimeline = (timeline: TimelineTrack[], allAssetIds: Set<str
       if (!clip.assetId || !allAssetIds.has(clip.assetId)) {
         errors.push(`Clip "${clip.id}" references a non-existent asset ID "${clip.assetId}".`);
       }
-      if (clip.end - clip.start <= 0) {
+      if (clip.duration <= 0) {
         errors.push(`Clip "${clip.id}" has a non-positive duration.`);
       }
     });
