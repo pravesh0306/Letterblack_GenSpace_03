@@ -3,7 +3,7 @@ import { stateManager } from './stateManager';
 
 export const AICore = {
   async generateImage(prompt: string, settings: any) {
-    eventBus.emit('generationStarted', { model: 'NanoBanana' });
+    eventBus.emit('generationStarted', { model: 'NanoBanana', prompt });
     const res = await fetch('/api/nanobanana', {
       method: 'POST',
       body: JSON.stringify({ prompt, settings }),
@@ -14,8 +14,8 @@ export const AICore = {
     return data;
   },
 
-  async generateVideo(config: any) {
-    eventBus.emit('generationStarted', { model: 'Veo3' });
+  async generateVideo(config: { imageAssetId?: string; prompt?: string; nodeId?: string; [key: string]: any }) {
+    eventBus.emit('generationStarted', { model: 'Veo3', prompt: config.prompt, nodeId: config.nodeId });
     const res = await fetch('/api/veo3', {
       method: 'POST',
       body: JSON.stringify(config),
