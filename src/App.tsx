@@ -13,7 +13,7 @@ const Timeline = lazy(() => import('./components/Timeline/Timeline'));
 const ExportModal = lazy(() => import('./components/ExportModal/ExportModal'));
 
 // Import state management and event bus
-import { stateManager, UIState, AgentState, GalleryAsset, PromptNodeProperties, GenerativeNodeProperties } from './core/stateManager';
+import { stateManager, UIState, AgentState, GalleryAsset, PromptNodeProperties, GenerativeNodeProperties, VideoGenNodeProperties } from './core/stateManager';
 import { eventBus, ErrorEvent } from './core/eventBus';
 import { AICore } from './core/apiHandler'; // Import AICore for testing
 import { UI } from './utils/toast';
@@ -391,9 +391,12 @@ const App: React.FC = () => {
         const spawnY = typeof py === 'number' ? py : 150;
 
         // Choose default properties based on node type
-        const defaultProperties: PromptNodeProperties | GenerativeNodeProperties = payload?.type === 'Generative'
-          ? ({ generationStatus: 'idle' } as GenerativeNodeProperties)
-          : ({ promptText: 'New Prompt' } as PromptNodeProperties);
+        const defaultProperties: PromptNodeProperties | GenerativeNodeProperties | VideoGenNodeProperties =
+          payload?.type === 'Generative'
+            ? ({ generationStatus: 'idle' } as GenerativeNodeProperties)
+            : payload?.type === 'VideoGen'
+            ? ({ generationStatus: 'idle' } as VideoGenNodeProperties)
+            : ({ promptText: 'New Prompt' } as PromptNodeProperties);
 
         // If the context menu action includes a nodeId, attempt to place the new node adjacent
         // to the referenced node (to the right and slightly lower) so it doesn't overlap the original

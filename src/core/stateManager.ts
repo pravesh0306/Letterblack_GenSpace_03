@@ -104,11 +104,19 @@ export interface GenerativeNodeProperties {
     generationStatus?: 'idle' | 'generating' | 'complete' | 'error';
 }
 
-export type NodeProperties = PromptNodeProperties | GenerativeNodeProperties;
+export interface VideoGenNodeProperties {
+    inputImageAssetId?: string;  // Asset ID of the source image
+    generationPrompt?: string;   // Optional text prompt to guide video generation
+    generationStatus?: 'idle' | 'generating' | 'complete' | 'error';
+    generatedAssetId?: string;
+    thumbnail?: string;          // Preview thumbnail (first frame of video)
+}
+
+export type NodeProperties = PromptNodeProperties | GenerativeNodeProperties | VideoGenNodeProperties;
 
 export interface Node {
     id: string;
-    type: 'Prompt' | 'Generative'; // Node types for AI content generation
+    type: 'Prompt' | 'Generative' | 'VideoGen'; // Node types for AI content generation
     x: number;
     y: number;
     properties: NodeProperties;
@@ -654,6 +662,107 @@ export const stateManager = {
                 UI.Feedback.showToast('Generation failed. Check System Logs.', 'error');
             }
         },
+        generateVideoFromImageNode: async (nodeId: string) => {
+            const uiState = stateManager.getUIState();
+            const node = uiState.nodes.find(n => n.id === nodeId);
+            if (!node || node.type !== 'VideoGen') {
+                eventBus.emit('error', {
+                    type: 'system',
+                    message: 'Invalid node for video generation. Must be a VideoGen node.',
+                    context: { nodeId },
+                });
+                return;
+            }
+
+            const props = node.properties as VideoGenNodeProperties;
+
+            // Resolve the source image: prefer explicitly set inputImageAssetId,
+            // otherwise look for a Generative node connected to this node's input.
+            let sourceImageAssetId = props.inputImageAssetId;
+            if (!sourceImageAssetId) {
+                const incomingConn = uiState.connections.find(conn => conn.toNodeId === node.id);
+                if (incomingConn) {
+                    const sourceNode = uiState.nodes.find(n => n.id === incomingConn.fromNodeId);
+                    if (sourceNode && sourceNode.type === 'Generative') {
+                        const sourceProps = sourceNode.properties as GenerativeNodeProperties;
+                        sourceImageAssetId = sourceProps.generatedAssetId;
+                    }
+                }
+            }
+
+            if (!sourceImageAssetId) {
+                eventBus.emit('error', {
+                    type: 'validation',
+                    message: 'VideoGen node has no source image. Connect a Generative node or set an input image.',
+                    context: { nodeId },
+                });
+                UI.Feedback.showToast('No source image found. Connect an image node first.', 'error');
+                return;
+            }
+
+            stateManager.actions.addAgentLog(`Video generation started for node ${nodeId} using image asset ${sourceImageAssetId}`);
+            UI.Feedback.showToast('Video generation started...', 'info');
+            stateManager.actions.updateNode(node.id, {
+                properties: { ...props, generationStatus: 'generating', inputImageAssetId: sourceImageAssetId }
+            });
+
+            try {
+                const { AICore } = await import('./apiHandler');
+                const result = await AICore.generateVideo({
+                    imageAssetId: sourceImageAssetId,
+                    prompt: props.generationPrompt || '',
+                    nodeId,
+                });
+
+                const newAsset: GalleryAsset = {
+                    id: result.assetId,
+                    name: `Generated Video for ${node.id}`,
+                    nodeId: node.id,
+                    nodeType: node.type,
+                    thumbnail: result.thumbnail,
+                    type: 'video',
+                    meta: {
+                        sourceImageAssetId,
+                        prompt: props.generationPrompt || '',
+                        model: 'Veo3',
+                    },
+                    originalMimeType: 'video/mp4',
+                };
+
+                stateManager.actions.addAsset(newAsset);
+                stateManager.actions.updateNode(node.id, {
+                    assets: [...(node.assets || []), newAsset],
+                    properties: {
+                        ...props,
+                        generatedAssetId: newAsset.id,
+                        thumbnail: newAsset.thumbnail,
+                        generationStatus: 'complete',
+                        inputImageAssetId: sourceImageAssetId,
+                    }
+                });
+
+                UI.Feedback.showToast('Video generation successful!', 'success');
+                stateManager.actions.addAgentLog(`Video asset ${newAsset.id} generated successfully for node ${node.id}.`);
+            } catch (error: any) {
+                console.error('Error during video generation:', error);
+                stateManager.actions.addError({
+                    type: 'system',
+                    message: `Video generation failed for node ${node.id}: ${error?.message ?? String(error)}`,
+                    context: error,
+                    timestamp: Date.now()
+                });
+                stateManager.actions.addAgentLog(`Video generation failed for node ${node.id}: ${error?.message ?? String(error)}`);
+                stateManager.actions.updateNode(node.id, {
+                    properties: { ...props, generationStatus: 'error' }
+                });
+                eventBus.emit('error', {
+                    type: 'system',
+                    message: `Video generation failed for node ${node.id}: ${error?.message ?? String(error)}`,
+                    context: error,
+                });
+                UI.Feedback.showToast('Video generation failed. Check System Logs.', 'error');
+            }
+        },
         exportAgentChat: () => {
             UI.Feedback.showToast('Exporting chat... (simulated)', 'success');
             setTimeout(() => {
@@ -712,12 +821,19 @@ export const stateManager = {
             eventBus.emit('agentLog', `UI Action triggered: ${type}`);
             switch (type) {
                 case 'addNode':
+                    const nodeType = payload?.nodeType || 'Prompt';
+                    const nodeProps =
+                        nodeType === 'VideoGen'
+                            ? ({ generationStatus: 'idle' } as VideoGenNodeProperties)
+                            : nodeType === 'Generative'
+                            ? ({ generationStatus: 'idle' } as GenerativeNodeProperties)
+                            : ({ promptText: 'New Prompt' } as PromptNodeProperties);
                     const newNode: Node = {
                         id: `node-${Date.now()}`,
-                        type: payload?.nodeType || 'Prompt',
+                        type: nodeType,
                         x: 150, // Default position
                         y: 150, // Default position
-                        properties: { promptText: 'New Prompt' }
+                        properties: nodeProps,
                     };
                     stateManager.actions.addNode(newNode);
                     stateManager.actions.addAgentMessage('agent', `Okay, I've added a new ${newNode.type} node. What next?`, [

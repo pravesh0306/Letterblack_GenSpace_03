@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { stateManager, UIState, Node, Connection, WorkspaceSettings as WorkspaceSettingsType, PromptNodeProperties, GenerativeNodeProperties } from '../../core/stateManager';
+import { stateManager, UIState, Node, Connection, WorkspaceSettings as WorkspaceSettingsType, PromptNodeProperties, GenerativeNodeProperties, VideoGenNodeProperties } from '../../core/stateManager';
 import { collaborationService } from '../../core/CollaborationService'; // Import collaborationService
 
 interface NodeCanvasProps {
@@ -188,6 +188,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
     showContextMenu(e, [
       { label: 'Add Prompt Node', action: 'add-node', payload: { type: 'Prompt', pointer } },
       { label: 'Add Generative Node', action: 'add-node', payload: { type: 'Generative', pointer } },
+      { label: 'Add VideoGen Node', action: 'add-node', payload: { type: 'VideoGen', pointer } },
       { label: 'Reset View', action: 'reset-view', payload: {} },
     ]);
   };
@@ -208,6 +209,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
       // offer to create a node in the same area
       { label: 'Add Prompt Node Here', action: 'add-node', payload: { type: 'Prompt', pointer, nodeId } },
       { label: 'Add Generative Node Here', action: 'add-node', payload: { type: 'Generative', pointer, nodeId } },
+      { label: 'Add VideoGen Node Here', action: 'add-node', payload: { type: 'VideoGen', pointer, nodeId } },
     ]);
   };
 
@@ -477,6 +479,43 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                   )}
                 </div>
               )}
+              {node.type === 'VideoGen' && (
+                <div className="videogen-preview">
+                  <textarea
+                    defaultValue={(node.properties as VideoGenNodeProperties).generationPrompt || ''}
+                    placeholder="Optional: describe the motion or style..."
+                    onChange={(e) => stateManager.actions.updateNode(node.id, {
+                      properties: { ...(node.properties as VideoGenNodeProperties), generationPrompt: e.target.value }
+                    })}
+                    className="prompt-textarea"
+                    style={{ marginBottom: 8 }}
+                  />
+                  {(node.properties as VideoGenNodeProperties).thumbnail ? (
+                    <video
+                      src={(node.properties as VideoGenNodeProperties).thumbnail}
+                      style={{ maxWidth: '100%', height: 'auto', borderRadius: 4 }}
+                      muted
+                      loop
+                      onMouseEnter={(e) => (e.currentTarget as HTMLVideoElement).play()}
+                      onMouseLeave={(e) => { (e.currentTarget as HTMLVideoElement).pause(); (e.currentTarget as HTMLVideoElement).currentTime = 0; }}
+                    />
+                  ) : (
+                    <div className="no-asset-placeholder">
+                      {(node.properties as VideoGenNodeProperties).inputImageAssetId
+                        ? 'Ready to generate video'
+                        : 'Connect a Generative node to provide an image'}
+                    </div>
+                  )}
+                  {(node.properties as VideoGenNodeProperties).generationStatus === 'generating' && (
+                    <div className="generative-spinner-overlay">
+                      <div className="spinner" aria-hidden="true"></div>
+                    </div>
+                  )}
+                  {(node.properties as VideoGenNodeProperties).generationStatus === 'error' && (
+                    <div className="no-asset-placeholder" style={{ color: '#f87171' }}>Generation failed</div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="node-footer">
@@ -504,6 +543,19 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                   → Timeline
                 </button>
               )}
+              {node.type === 'VideoGen' && (
+                <button
+                  className="node-action-btn generate-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    stateManager.actions.generateVideoFromImageNode(node.id);
+                  }}
+                  disabled={(node.properties as VideoGenNodeProperties).generationStatus === 'generating'}
+                  title="Generate Video from Image"
+                >
+                  🎬 Generate Video
+                </button>
+              )}
             </div>
 
             {/* Connection Points */}
@@ -511,7 +563,7 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
               {node.type !== 'Prompt' && (
                 <div 
                   className="node-input" 
-                  data-tooltip="Input" 
+                  data-tooltip={node.type === 'VideoGen' ? 'Image Input' : 'Input'}
                   onMouseUp={(e) => handleInputMouseUp(e, node.id, 'input')}
                   style={{
                     position: 'absolute',
@@ -519,15 +571,15 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                     top: '55px',
                     width: '14px',
                     height: '14px',
-                    backgroundColor: '#3b82f6',
+                    backgroundColor: node.type === 'VideoGen' ? '#f59e0b' : '#3b82f6',
                     border: '2px solid #1f2937',
                     borderRadius: '50%',
                     cursor: 'crosshair',
                     zIndex: 100,
                     transition: 'all 0.2s',
                     ...(isConnecting && hoveredNodeId === node.id ? {
-                      backgroundColor: '#60a5fa',
-                      boxShadow: '0 0 8px rgba(59, 130, 246, 0.8)'
+                      backgroundColor: node.type === 'VideoGen' ? '#fbbf24' : '#60a5fa',
+                      boxShadow: node.type === 'VideoGen' ? '0 0 8px rgba(245, 158, 11, 0.8)' : '0 0 8px rgba(59, 130, 246, 0.8)'
                     } : {})
                   }}
                 />
@@ -535,10 +587,14 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
             </div>
 
             <div className="node-outputs">
-              {(node.type === 'Prompt' || node.type === 'Generative') && (
+              {(node.type === 'Prompt' || node.type === 'Generative' || node.type === 'VideoGen') && (
                 <div 
                   className="node-output" 
-                  data-tooltip={node.type === 'Prompt' ? 'Prompt Output' : 'Generated Asset Output'}
+                  data-tooltip={
+                    node.type === 'Prompt' ? 'Prompt Output'
+                    : node.type === 'VideoGen' ? 'Video Output'
+                    : 'Generated Asset Output'
+                  }
                   onMouseDown={(e) => handleOutputMouseDown(e, node.id, 'output')}
                   style={{
                     position: 'absolute',
@@ -546,15 +602,15 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                     top: '55px',
                     width: '14px',
                     height: '14px',
-                    backgroundColor: node.type === 'Prompt' ? '#8b5cf6' : '#10b981',
+                    backgroundColor: node.type === 'Prompt' ? '#8b5cf6' : node.type === 'VideoGen' ? '#f59e0b' : '#10b981',
                     border: '2px solid #1f2937',
                     borderRadius: '50%',
                     cursor: 'crosshair',
                     zIndex: 100,
                     transition: 'all 0.2s',
                     ...(isConnecting?.fromNodeId === node.id ? {
-                      backgroundColor: node.type === 'Prompt' ? '#a78bfa' : '#34d399',
-                      boxShadow: node.type === 'Prompt' ? '0 0 12px rgba(139, 92, 246, 1)' : '0 0 12px rgba(16, 185, 129, 1)'
+                      backgroundColor: node.type === 'Prompt' ? '#a78bfa' : node.type === 'VideoGen' ? '#fbbf24' : '#34d399',
+                      boxShadow: node.type === 'Prompt' ? '0 0 12px rgba(139, 92, 246, 1)' : node.type === 'VideoGen' ? '0 0 12px rgba(245, 158, 11, 1)' : '0 0 12px rgba(16, 185, 129, 1)'
                     } : {})
                   }}
                 />
