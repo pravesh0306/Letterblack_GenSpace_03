@@ -479,43 +479,46 @@ const NodeCanvas: React.FC<NodeCanvasProps> = ({ showContextMenu, workspaceSetti
                   )}
                 </div>
               )}
-              {node.type === 'VideoGen' && (
-                <div className="videogen-preview">
-                  <textarea
-                    defaultValue={(node.properties as VideoGenNodeProperties).generationPrompt || ''}
-                    placeholder="Optional: describe the motion or style..."
-                    onChange={(e) => stateManager.actions.updateNode(node.id, {
-                      properties: { ...(node.properties as VideoGenNodeProperties), generationPrompt: e.target.value }
-                    })}
-                    className="prompt-textarea"
-                    style={{ marginBottom: 8 }}
-                  />
-                  {(node.properties as VideoGenNodeProperties).thumbnail ? (
-                    <video
-                      src={(node.properties as VideoGenNodeProperties).thumbnail}
-                      style={{ maxWidth: '100%', height: 'auto', borderRadius: 4 }}
-                      muted
-                      loop
-                      onMouseEnter={(e) => (e.currentTarget as HTMLVideoElement).play()}
-                      onMouseLeave={(e) => { (e.currentTarget as HTMLVideoElement).pause(); (e.currentTarget as HTMLVideoElement).currentTime = 0; }}
+              {node.type === 'VideoGen' && (() => {
+                const vgProps = node.properties as VideoGenNodeProperties;
+                return (
+                  <div className="videogen-preview">
+                    <textarea
+                      defaultValue={vgProps.generationPrompt || ''}
+                      placeholder="Optional: describe the motion or style..."
+                      onChange={(e) => stateManager.actions.updateNode(node.id, {
+                        properties: { ...vgProps, generationPrompt: e.target.value }
+                      })}
+                      className="prompt-textarea"
+                      style={{ marginBottom: 8 }}
                     />
-                  ) : (
-                    <div className="no-asset-placeholder">
-                      {(node.properties as VideoGenNodeProperties).inputImageAssetId
-                        ? 'Ready to generate video'
-                        : 'Connect a Generative node to provide an image'}
-                    </div>
-                  )}
-                  {(node.properties as VideoGenNodeProperties).generationStatus === 'generating' && (
-                    <div className="generative-spinner-overlay">
-                      <div className="spinner" aria-hidden="true"></div>
-                    </div>
-                  )}
-                  {(node.properties as VideoGenNodeProperties).generationStatus === 'error' && (
-                    <div className="no-asset-placeholder" style={{ color: '#f87171' }}>Generation failed</div>
-                  )}
-                </div>
-              )}
+                    {vgProps.thumbnail ? (
+                      <video
+                        src={vgProps.thumbnail}
+                        style={{ maxWidth: '100%', height: 'auto', borderRadius: 4 }}
+                        muted
+                        loop
+                        onMouseEnter={(e) => { e.currentTarget.play(); }}
+                        onMouseLeave={(e) => { e.currentTarget.pause(); e.currentTarget.currentTime = 0; }}
+                      />
+                    ) : (
+                      <div className="no-asset-placeholder">
+                        {vgProps.inputImageAssetId
+                          ? 'Ready to generate video'
+                          : 'Connect a Generative node to provide an image'}
+                      </div>
+                    )}
+                    {vgProps.generationStatus === 'generating' && (
+                      <div className="generative-spinner-overlay">
+                        <div className="spinner" aria-hidden="true"></div>
+                      </div>
+                    )}
+                    {vgProps.generationStatus === 'error' && (
+                      <div className="no-asset-placeholder" style={{ color: '#f87171' }}>Generation failed</div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="node-footer">
